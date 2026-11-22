@@ -1,4 +1,4 @@
-import { renderDevice, escapeHtml } from './device_svg.js?v=20261205-51';
+import { renderDevice, escapeHtml } from './device_svg.js?v=20261122-50';
 
 const P = NavioEditorPreset, L = NavioEditorLibrary, D = NavioEditorDevice, T = NavioEditorTemplates,
   R = NavioWebflashRules, BB = NavioBleBonds, RGB = NavioRgbPreview, TB = NavioTemplateBrowser, IO = NavioEditorImportExport, $ = id => document.getElementById(id);
@@ -6,7 +6,7 @@ const STORAGE_KEY = 'navio-editor-library-v1';
 const INSTALLATION_KEY = 'navio-editor-template-installations-v1';
 const PLATFORM = { win: 'Windows', mac: 'macOS', ipad: 'iPadOS' };
 const PLATFORM_SHORT = { win: 'Win', mac: 'Mac', ipad: 'iPad' };
-const ASSET_VERSION = '20261205-51';
+const ASSET_VERSION = '20261122-50';
 const LOCAL_SERVER = ['localhost', '127.0.0.1'].includes(location.hostname);
 const RELEASE_MANIFEST_URL = LOCAL_SERVER ? '/release/latest/manifest.json' : './manifest.json';
 const FLASHER_URL = LOCAL_SERVER ? '/tools/probe/webunified_probe.html' : './firmware/';
@@ -18,7 +18,7 @@ let templates = [], templateGroups = [], userPresets = [], devicePresets = [], s
 let templateQuery = '', templatePlatform = /Mac|iPhone|iPad/.test(navigator.userAgent) ? 'mac' : 'win';
 let libraryTab = 'library', workspaceTab = 'mapping', selectedInput = { type: 'btn', index: 0 };
 let deviceConnection = null, deviceClient = null, activeDeviceId = 0, deviceBusy = false;
-let deviceGeneration = 0, deviceFirmware = null, updateDismissed = false, unreadableNoticeShown = false;
+let deviceGeneration = 0, deviceFirmware = null, updateDismissed = false;
 let editSession = null, pendingAfterEdit = null, pendingDeleteKey = null, pendingKeyboardDeleteId = null;
 let operationMessage = null, toastTimer, libraryLoadError = null, librarySaveError = null;
 let quarantinedPresets = [], templateInstallations = loadTemplateInstallations();
@@ -216,7 +216,7 @@ function presetItem(preset, source, display = {}) {
   if (source === 'template' && linked && !display.subline) subline += ' · 已安装';
   if (source === 'local') subline = linked ? (hasKeyboardChanges(preset) ? '已安装 · 有修改' : '已安装 · 与键盘一致') : '未安装';
   if (source === 'device') {
-    subline = `${PLATFORM[platformOf(preset)]}${preset.id === activeDeviceId ? ' · 使用中' : ''}${editSession?.sourceKey === key ? ' · 编辑中' : ''}${preset._unreadable ? ' · 无法读取' : ''}`;
+    subline = `${PLATFORM[platformOf(preset)]}${preset.id === activeDeviceId ? ' · 使用中' : ''}${editSession?.sourceKey === key ? ' · 编辑中' : ''}`;
   }
   const badge = source === 'device' && preset.id === activeDeviceId
     ? '<span class="state-chip">使用中</span>' : `<span class="platform-chip">${PLATFORM_SHORT[platformOf(preset)]}</span>`;
@@ -430,7 +430,8 @@ function modifierGroup(labels, start, mods, readonly) {
 function actionForm(preset, slot, compact = false) {
   const action = preset.actions[slot], readonly = currentSource() === 'template' && !editSession, isButton = slot < 16;
   const labels = P.modLabels(platformOf(preset));
-  const typeName = action.kind === P.Kind.None ? '未设置' : action.kind === P.Kind.KeyChord ? '快捷键' : action.kind === P.Kind.Consumer ? '媒体控制' : '滚轮';
+  const typeName = action.kind === P.Kind.None ? '未设置' : action.kind === P.Kind.KeyChord ? '快捷键' :
+    action.kind === P.Kind.Consumer ? '媒体控制' : action.kind === P.Kind.Wheel ? '滚轮' : '触控手势';
   const direction = slot >= 16 ? (slot % 2 === 0 ? '顺时针' : '逆时针') : '下压';
   return `<div class="action-card" data-slot="${slot}">
     ${compact ? `<div class="action-card-title"><strong>${direction}</strong><span>${typeName}</span></div>` : ''}
@@ -439,11 +440,13 @@ function actionForm(preset, slot, compact = false) {
       <option value="1" ${action.kind === 1 ? 'selected' : ''}>快捷键</option>
       <option value="2" ${action.kind === 2 ? 'selected' : ''}>媒体控制</option>
       ${!isButton ? `<option value="3" ${action.kind === 3 ? 'selected' : ''}>滚轮</option>` : ''}
+      ${platformOf(preset) === 'ipad' ? `<option value="4" ${action.kind === 4 ? 'selected' : ''}>触控手势（实验）</option>` : ''}
     </select></label>
     ${action.kind === P.Kind.KeyChord ? `<label class="field">键码<select data-action-field="code" ${readonly ? 'disabled' : ''}>${keyOptions(action.code)}</select></label>` : ''}
     ${action.kind === P.Kind.KeyChord || action.kind === P.Kind.Wheel ? `<div class="field">修饰键<div class="modifier-groups">${modifierGroup(labels, 0, action.mods, readonly)}${modifierGroup(labels, 4, action.mods, readonly)}</div></div>` : ''}
     ${action.kind === P.Kind.Consumer ? `<label class="field">功能<select data-action-field="code" ${readonly ? 'disabled' : ''}>${P.CONSUMER_OPTIONS.map(option => `<option value="${option.code}" ${option.code === action.code ? 'selected' : ''}>${option.label}</option>`).join('')}</select></label>` : ''}
     ${action.kind === P.Kind.Wheel ? `<label class="field">滚动格数<input type="number" min="-128" max="127" value="${action.wheelDy}" data-action-field="wheelDy" ${readonly ? 'disabled' : ''}><small>正数向下滚动，负数向上滚动</small></label>` : ''}
+    ${action.kind === P.Kind.TouchGesture ? `<label class="field">手势<select data-action-field="code" ${readonly ? 'disabled' : ''}><option value="1">iPad 辅助触控旋转</option></select></label><small>需要支持该动作的固件，并预先配置 iPadOS 辅助触控。</small>` : ''}
     <small class="field-error action-error" role="alert" hidden></small>
   </div>`;
 }
@@ -568,11 +571,6 @@ function renderActionbar() {
     title = '键盘中的只读预设';
     detail = '可直接修改，保存前键盘不会改变';
     disabled = deviceBusy;
-    if (preset._unreadable) {
-      title = '键盘中的预设无法读取';
-      detail = '这套预设来自更新的固件或已损坏，键盘上的原始内容未改动。可从键盘删除，或用其他预设替换。';
-      disabled = true;
-    }
   }
   if (editing) {
     title = editSession.dirty ? '当前修改尚未保存' : '正在编辑当前预设';
@@ -635,12 +633,6 @@ function ensureEditSession() {
   if (!['local', 'device'].includes(currentSource())) return false;
   const original = currentOriginal();
   if (!original) return false;
-  if (original._unreadable) {
-    // 占位内容不能进入编辑会话：保存回去会把键盘上读不出来的原始记录覆盖成空预设。
-    operationMessage = { text: '这套预设无法读取，不能编辑或保存；可从键盘删除，或用其他预设替换。', error: true };
-    renderActionbar(); toast(operationMessage.text, true);
-    return false;
-  }
   editSession = { source: currentSource(), sourceKey: selectedKey, original: P.clonePreset(original), working: P.clonePreset(original), dirty: false };
   operationMessage = null;
   return true;
@@ -728,11 +720,6 @@ async function refreshDevice(selectActive = false) {
   if (client !== deviceClient || generation !== deviceGeneration) throw new Error('设备连接已更换');
   activeDeviceId = result.activeId;
   devicePresets = result.presets.map(preset => ({ ...preset, _readonly: true, _device: true }));
-  const unreadable = devicePresets.filter(preset => preset._unreadable);
-  if (unreadable.length && !unreadableNoticeShown) {
-    unreadableNoticeShown = true;  // 每次连接只提示一次，避免每次窗口聚焦重读都弹
-    toast(`${unreadable.length} 套预设无法读取（来自更新的固件或已损坏），键盘上的原始内容未改动；可从键盘删除或用其他预设替换`, true);
-  }
   syncInstalledState();
   if (!editingKeyboard()) {
     if (selectActive && !selectedKey?.startsWith('local:')) selectedKey = keyFor('device', devicePresets.find(preset => preset.id === activeDeviceId));
@@ -745,7 +732,6 @@ function resetDeviceConnection(connection) {
   if (currentSource() === 'device' && !editingKeyboard()) selectedKey = keyFor('template', defaultTemplate());
   deviceConnection = null; deviceClient = null; devicePresets = []; activeDeviceId = 0; deviceBusy = false;
   deviceFirmware = null;
-  unreadableNoticeShown = false;
   bluetoothBonds = []; pendingBondAction = null;
   closeDialog('bluetoothDialog'); closeDialog('bondDeleteDialog');
   $('updateBanner').hidden = true;
@@ -759,10 +745,9 @@ function deviceDisconnected(device) {
   renderEditor();
   toast('键盘已断开', true);
 }
-let deviceActionToken = 0;
-async function runDeviceAction(action, { readOnly = false } = {}) {
+async function runDeviceAction(action) {
   if (deviceBusy || !booted) return;
-  const generation = deviceGeneration, token = ++deviceActionToken;
+  const generation = deviceGeneration;
   deviceBusy = true; $('confirmWrite').disabled = true; renderEditor();
   if ($('bluetoothDialog').open) renderBondManager();
   try { await action(); }
@@ -772,17 +757,9 @@ async function runDeviceAction(action, { readOnly = false } = {}) {
       $('writeError').textContent = operationMessage.text;
       $('writeError').hidden = !$('writeDialog').open;
       toast(operationMessage.text, true);
-    } else if (!readOnly) {
-      // 连接在操作完成前断开：设备可能已经执行也可能没有，不能按成功或失败结算。
-      // 只读操作沿用 deviceDisconnected 已给出的断开提示。
-      operationMessage = { text: '键盘在操作完成前断开，结果未知；请重新连接后核对。', error: true };
-      $('writeError').textContent = operationMessage.text;
-      $('writeError').hidden = !$('writeDialog').open;
     }
   } finally {
-    // 断开时 resetDeviceConnection 已清掉 deviceBusy；这里只在自己仍是最新一次操作时复位，
-    // 避免旧操作的收尾把随后开始的新操作重新标成可用。
-    if (token === deviceActionToken) {
+    if (generation === deviceGeneration) {
       deviceBusy = false; $('confirmWrite').disabled = false; renderEditor();
       if ($('bluetoothDialog').open) renderBondManager();
     }
@@ -803,11 +780,11 @@ $('connectButton').addEventListener('click', () => runDeviceAction(async () => {
     throw error;
   }
   operationMessage = { text: '键盘读取完成；修改只会在明确保存后写入', error: false };
-}, { readOnly: true }));
+}));
 navigator.hid?.addEventListener('disconnect', event => deviceDisconnected(event.device));
 window.addEventListener('focus', () => {
   if (!deviceClient || deviceBusy || editSession || !deviceConnection.device.opened) return;
-  runDeviceAction(() => refreshDevice(false), { readOnly: true });
+  runDeviceAction(() => refreshDevice(false));
 });
 
 function openWriteDialog() {
@@ -834,7 +811,7 @@ function openWriteDialog() {
   const linked = linkedDevice(preset), full = devicePresets.length >= 6 && !linked;
   $('writeDialogTitle').textContent = linked ? '更新键盘中的此预设' : full ? '键盘已满，选择替换目标' : '安装到键盘';
   $('writeDialogDescription').textContent = linked
-    ? `将用“${preset.name}”更新上次安装的目标“${linked.name}”。不会创建重复预设。${linked._unreadable ? '目标预设当前无法读取，继续将覆盖它的原始内容。' : ''}`
+    ? `将用“${preset.name}”更新上次安装的目标“${linked.name}”。不会创建重复预设。`
     : full ? '键盘中已有 6 套预设。选择一套进行替换，我的预设不会改变。'
       : `将把“${preset.name}”作为新预设安装到键盘，现有预设不会被覆盖。`;
   $('replacementTarget').replaceChildren(...devicePresets.map(item => new Option(item.name, String(item.id))));
@@ -853,8 +830,15 @@ $('installAsNew').addEventListener('change', event => {
     : `将用“${preset.name}”更新上次安装的目标“${linked.name}”。不会创建重复预设。`;
   $('confirmWrite').textContent = event.target.checked ? '确认安装' : '确认更新';
 });
+async function requireTouchGestureSupport(preset) {
+  if (!preset?.actions.some(action => action.kind === P.Kind.TouchGesture)) return;
+  const info = await deviceClient.info();
+  if (!Array.isArray(info.features) || !info.features.includes('assistiveRotate'))
+    throw new Error('触控手势需要支持 assistiveRotate 的测试固件，请先更新固件');
+}
 $('confirmWrite').addEventListener('click', () => runDeviceAction(async () => {
   if (!deviceClient) throw new Error('键盘已断开，请重新连接');
+  await requireTouchGestureSupport(editingKeyboard() ? editSession.working : currentOriginal());
   if (editingKeyboard()) {
     const continuation = pendingAfterEdit;
     const target = devicePresets.find(item => item.id === editSession.original.id);
@@ -937,9 +921,6 @@ function copyPresetByKey(key, editAfter = false) {
       libraryTab = 'library'; selectPreset(keyFor('local', existing));
       if (editAfter) beginEdit();
       toast('已打开之前复制的预设，没有创建重复副本'); return;
-    }
-    if (source._unreadable) {
-      toast('这套预设无法读取，不能复制；可从键盘删除，或用其他预设替换。', true); return;
     }
   }
   const nextId = nextPresetId();
@@ -1253,7 +1234,6 @@ $('confirmReset').addEventListener('click', () => {
 $('exportButton').addEventListener('click', () => {
   if (!booted) return;
   const preset = currentPreset();
-  if (preset._unreadable) { toast('这套预设无法读取，不能导出；可从键盘删除，或用其他预设替换。', true); return; }
   $('exportDescription').textContent = `将导出「${preset.name}」。可复制 JSON，或保存为 .navio.json 文件。`;
   $('exportError').hidden = true;
   try { $('exportJson').value = IO.serializePreset(preset); }

@@ -669,29 +669,25 @@ BleTransport 的条件编译中（advertiseOnDisconnect、startServices、API �
 - 本轮不改变正式固件行为，不递增 `NAVIO_CHRON_FW_VERSION`。不为覆盖率模拟完整 NimBLE，
   后续拆 BLE 时再为其纯状态逻辑补测试。
 
-## D44. 测试工作区以独立 Artifact 注入 Pages（2026-11-24）
+## D44. 测试固件通过白名单通道分发（2026-11-22）
 
-- 开发固件和配套编辑器需要同时分发给少量测试者，但正式编辑器与固件必须继续来自 main。
-  `procreate-test` 只构建并上传完整 `procreate-test-workspace` Artifact，不直接部署 Pages。
-- main 是唯一 Pages 发布者。普通 push 只组装正式内容；手工传入 `procreate_test_run_id` 时，
-  下载该 Artifact 并放入 `_site/testing/procreate/` 后统一部署。Pages 每次发布完整快照，
-  未包含的测试目录会被移除，不积累废弃文件。Artifact 保留 14 天。
-- 测试编辑器、刷写页、manifest 与镜像同目录部署，刷写页直接读取同目录 manifest；不使用
-  `?channel=` 白名单映射。单一实验不使用通道注册表或动态分支发现。
+- 开发固件需要复用现有 Web OTA/ROM 页面分发给少量测试者，但默认用户仍必须读取正式 `latest`。
+  采用 `?channel=<名称>` 到固定 manifest 的显式映射，不接受任意 URL，也不把名称直接拼入路径。
+- 首版仅追加 `procreate-test`，对应固定 `testing/procreate/manifest.json`；未知名称在任何网络
+  请求和设备连接前报错。测试包独立部署、保留既有 SHA-256 与版本确认，不覆盖正式发布入口。
+- 白名单降低分享链接加载非预期来源的风险，但不承担访问控制或来源签名。高级选项的自定义
+  manifest 保留为开发者诊断能力；本轮只改 Web 刷写与发布规则，不改变固件行为和版本。
+- 发布边界修订：`procreate-test` 仅构建实验固件并运行回归，不部署 Pages，也不自动更新
+  `testing/procreate/`；测试包通过本地 HTTP 或另行显式分发，正式 Pages 仅由 main 发布。
 
-## D45. 无法解码的预设记录按原字节隔离保留（2026-12-06）
+## D45. Procreate 旋转采用 iPadOS 辅助触控鼠标手势（2026-11-22，实验）
 
-- 问题：manifest 引用的任意一条记录无法解码（来自更新版本固件的未知动作，或记录损坏）时，
-  `loadInstalled_` 整个 manifest 失败，回退出厂后下一次切预设就把出厂 manifest 落盘，
-  已安装的预设全部丢失。测试固件写入的新动作记录在旧固件上就会触发。
-- 决策：记录存在但无法解码时按原字节隔离：不重新编码、不参与动作派发，`READ_PRESET` 原样返回，
-  NVS 记录保留到被同 ID 写入或删除；其余预设照常加载。活动预设本身无法使用时，内存态改用
-  第一套可读预设，下次提交才落盘。记录缺失仍按原规则整槽回退。网页把隔离记录显示为
-  “无法读取”的只读占位，可删除或替换。
-- 放弃方案：跳过坏记录（下次提交即丢失该预设）；把 `record` 版本号升到 2（会让已部署的
-  正式编辑器在 `GET_INFO.record` 处直接拒绝连接，且旧固件仍会整槽失败，不解决数据丢失）。
-  修订 `docs/PRESET_SCHEMA.md` 第 5、6 节的整槽回退规则。
-- 宿主回归：`native_test` 增加 `PresetManager.cpp` 与内存 NVS 替身，覆盖隔离、换序、同 ID 覆盖、
-  头部损坏与记录缺失路径；真实 NVS 行为仍需真机验证。
-- 局限：只保护升级到 0.9.6 之后的固件；已刷入测试固件（`0.9.6-procreate.x`）的键盘在刷回
-  0.9.5-dev 时仍会触发旧行为。
+- Procreate 官方没有旋转画布键盘快捷键；普通鼠标在 iPadOS 27.0.1 真机上已验证：辅助触控
+  “旋转”唤出手势、再次点击确认中心、移动鼠标即可旋转。实验固件不伪装妙控板，也不依赖专用 App。
+- 150B `record v1` 追加 `kind=4 TouchGesture`、`code=1 AssistiveRotate`，其余字段为 0；JSON 和
+  Config Protocol v2 不变。旧固件/旧网页拒绝未知动作，新网页写入前检查 `GET_INFO.features`。
+- 滚轮下压进入/退出，大旋钮方向驱动旋转。进入依次发送鼠标中键、左键确认，退出发送右键；
+  状态机非阻塞，切预设、传输切换和统一清理时强制退出。点击 30ms、进入等待 150ms、每格 X=±8
+  均为待真机调优常量，不提前进入预设格式。
+- 实验版本从 `0.9.6-procreate.1` 开始，经 D44 的 `procreate-test` 通道分发。宿主回归覆盖记录
+  往返和完整鼠标状态序列；真实 Procreate 旋转、方向、时序、BLE/USB 手感仍需朋友验收。
