@@ -4,6 +4,7 @@
 #include <NimBLEHIDDevice.h>
 #include <host/ble_store.h>
 
+#include "Config.h"
 #include "hid/HidUsage.h"
 
 namespace navio {
@@ -340,6 +341,7 @@ void BleTransport::poll() {
         state_.releaseAll();
         subscriptions_ = 0;
         primed_ = false;
+        primedMouse_ = false;
         connected_ = true;
         connHandle_ = event.connHandle;
         peerAddress_ = event.peerAddress;
@@ -719,7 +721,7 @@ void BleTransport::sendKeyboardReport_() {
       return;
     }
     primed_ = true;
-    delay(50);
+    delay(BLE_PRIME_SETTLE_MS);
   }
   uint8_t report[8] = {state_.mods(), 0, 0, 0, 0, 0, 0, 0};
   memcpy(report + 2, state_.keys(), 6);
@@ -776,18 +778,34 @@ void BleTransport::sendConsumerReport_() {
   chrConsumer->notify();
 }
 
-void BleTransport::mouseReport(uint8_t buttons, int8_t dx, int8_t dy) {
-  if (!chrMouse || !reportReady_(3)) return;
-  uint8_t report[4] = {buttons, static_cast<uint8_t>(dx), static_cast<uint8_t>(dy), 0};
-  chrMouse->setValue(report, 4);
-  chrMouse->notify();
+bool BleTransport::mouseReport(uint8_t buttons, int8_t dx, int8_t dy) {
+  mouseButtons_ = buttons;
+  return sendMouseReport_(buttons, dx, dy, 0);
 }
 
 void BleTransport::mouseWheel(int8_t dy) {
-  if (!chrMouse || !reportReady_(3)) return;
-  uint8_t report[4] = {0, 0, 0, static_cast<uint8_t>(dy)};  // 按钮, X, Y, 滚轮
+  // 与手势共用同一个鼠标报告：带上当前按钮状态，否则滚轮会把手势按下的中键/左键提前松开。
+  sendMouseReport_(mouseButtons_, 0, 0, dy);
+}
+
+// 鼠标报告（按钮, X, Y, 滚轮）。预热与键盘路径同理：连接后首帧 notify 会被主机握手期
+// 丢弃（D12），先发空报告垫场，真实报告等 BLE_PRIME_SETTLE_MS 再发；预热期间返回 false，
+// 由调用方重试（手势）或放弃本次滚轮。
+bool BleTransport::sendMouseReport_(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel) {
+  if (!chrMouse || !reportReady_(3)) return false;
+  if (!primedMouse_) {
+    uint8_t empty[4] = {};
+    chrMouse->setValue(empty, 4);
+    if (!chrMouse->notify()) return false;
+    primedMouse_ = true;
+    primedMouseAt_ = millis();
+    return false;
+  }
+  if (millis() - primedMouseAt_ < BLE_PRIME_SETTLE_MS) return false;
+  uint8_t report[4] = {buttons, static_cast<uint8_t>(dx), static_cast<uint8_t>(dy),
+                       static_cast<uint8_t>(wheel)};
   chrMouse->setValue(report, 4);
-  chrMouse->notify();
+  return chrMouse->notify();
 }
 
 }  // namespace navio

@@ -18,6 +18,18 @@ constexpr int ENC_DETENT_DIVISOR[3] = {2, 2, 2};
 constexpr uint32_t ASSISTIVE_ROTATE_CLICK_MS = 30;
 constexpr uint32_t ASSISTIVE_ROTATE_ENTER_WAIT_MS = 150;
 constexpr int8_t ASSISTIVE_ROTATE_STEP = 8;
+// 鼠标报告送不出去时的最长重试时间，超过即中止手势：不让固件停在主机并未进入的"旋转中"。
+// USB 端点忙通常 1–2ms 内恢复；BLE 未订阅/未连接时重试无意义。100ms 为待真机调优的估计值。
+constexpr uint32_t ASSISTIVE_ROTATE_DELIVERY_TIMEOUT_MS = 100;
+
+// —— BLE 报告预热 ——
+// 连接后首帧 notify 会被主机握手期丢弃（D12）：先发空报告垫场，真实报告等这段时间再发。
+// 键盘路径沿用实测值；鼠标路径为同值推定，待真机验证。
+constexpr uint32_t BLE_PRIME_SETTLE_MS = 50;
+
+// —— BOOT 键短按测试键 ——
+// 裸板调试用：短按发送 'a' 并保持这么久再松开（非阻塞，不能卡住主循环里的手势时序）。
+constexpr uint32_t BOOT_TEST_KEY_HOLD_MS = 300;
 
 // —— 电源 ——
 // 分压比 2026-11-03 实测标定：电池 3.76V → GPIO3 1.713V（=2.195，非假设的 ÷2）。

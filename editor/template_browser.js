@@ -18,7 +18,7 @@
     jianying: "video", capcut: "video", "wondershare-filmora": "video", bijian: "video", resolve: "video", premiere: "video", "final-cut-pro": "video",
     "after-effects": "motion", blender: "motion",
     illustrator: "design", photoshop: "design", "lightroom-classic": "design", "capture-one": "design",
-    "clip-studio-paint": "painting", krita: "painting", procreate: "painting",
+    "clip-studio-paint": "painting", krita: "painting", procreate: "painting", "procreate-rotate": "painting",
     "f13-macro": "tools", test: "tools",
   };
   const ALIASES = {
@@ -26,6 +26,7 @@
     "final-cut-pro": ["fcp", "finalcut"], "after-effects": ["ae"], blender: ["blender3d"],
     illustrator: ["ai"], photoshop: ["ps"], "lightroom-classic": ["lr", "lrc", "lightroom"],
     "capture-one": ["c1"], "clip-studio-paint": ["csp"], krita: ["krita"], procreate: ["procreate"],
+    "procreate-rotate": ["procreate", "旋转"],
     "f13-macro": ["f13", "宏"], test: ["测试"],
   };
   const PLATFORM_TERMS = { win: ["win", "windows"], mac: ["mac", "macos"], ipad: ["ipad", "ipados"] };

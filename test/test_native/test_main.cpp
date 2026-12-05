@@ -2,9 +2,14 @@
 #include <unity.h>
 
 #include <array>
+#include <string>
 #include <vector>
 
+#include <Preferences.h>
+
 #include "ByteOrder.h"
+#include "Config.h"
+#include "PresetManager.h"
 #include "action/AssistiveRotate.h"
 #include "led/LedController.h"
 #include "mapping/PresetRecord.h"
@@ -37,6 +42,50 @@ InstalledPreset validPreset() {
   return preset;
 }
 
+std::array<uint8_t, PRESET_RECORD_SIZE> recordOf(const InstalledPreset& preset) {
+  std::array<uint8_t, PRESET_RECORD_SIZE> record = {};
+  encodePresetRecord(preset, record.data());
+  return record;
+}
+
+InstalledPreset presetWith(uint8_t id, const char* name) {
+  InstalledPreset preset = validPreset();
+  preset.id = id;
+  strcpy(preset.name, name);
+  preset.preset.name = preset.name;
+  return preset;
+}
+
+std::vector<uint8_t>& nvs(const char* key) {
+  return Preferences::store()["navio/" + std::string(key)];
+}
+
+// 写入两套动态预设（ID 2/3）并把活动预设切到 ID 3：顺序 [Test, A, B]
+void seedInstalledPresets() {
+  Preferences::store().clear();
+  PresetManager manager;
+  manager.begin();
+  TEST_ASSERT_EQUAL_UINT8(kPresetCount, manager.count());
+  TEST_ASSERT_EQUAL(PresetChangeResult::Ok,
+                    manager.write(recordOf(presetWith(2, "A")).data(), PRESET_RECORD_SIZE));
+  TEST_ASSERT_EQUAL(PresetChangeResult::Ok,
+                    manager.write(recordOf(presetWith(3, "B")).data(), PRESET_RECORD_SIZE));
+  manager.cycle();
+  manager.cycle();
+  TEST_ASSERT_EQUAL_UINT8(3, manager.activeId());
+}
+
+// 模拟更新版本固件写入的记录：动作 kind=9 本固件不认识，CRC 保持正确
+std::array<uint8_t, PRESET_RECORD_SIZE> quarantineRecord(uint8_t id, const char* name) {
+  std::array<uint8_t, PRESET_RECORD_SIZE> unknown = recordOf(presetWith(id, name));
+  unknown[38] = 9;
+  writeLe16(unknown.data() + 148, crc16(unknown.data(), 148));
+  char key[5];
+  snprintf(key, sizeof(key), "p_%02X", id);
+  nvs(key) = std::vector<uint8_t>(unknown.begin(), unknown.end());
+  return unknown;
+}
+
 struct MouseReport {
   uint8_t buttons;
   int8_t dx;
@@ -53,11 +102,14 @@ class MockTransport : public ITransport {
   void releaseAll() override {}
   void consumerPress(uint16_t) override {}
   void consumerRelease(uint16_t) override {}
-  void mouseReport(uint8_t buttons, int8_t dx, int8_t dy) override {
+  bool mouseReport(uint8_t buttons, int8_t dx, int8_t dy) override {
+    if (!deliver) return false;  // 模拟 USB 端点忙 / BLE 未订阅
     mouseReports.push_back({buttons, dx, dy});
+    return true;
   }
   void mouseWheel(int8_t) override {}
 
+  bool deliver = true;
   std::vector<MouseReport> mouseReports;
 };
 
@@ -168,42 +220,326 @@ void testTouchGestureRecordRoundTrip() {
                     decodePresetRecord(record.data(), record.size(), decoded));
 }
 
+void testPresetRecordHeaderForUnreadableRecords() {
+  std::array<uint8_t, PRESET_RECORD_SIZE> record = recordOf(validPreset());
+  uint8_t id = 0;
+  char name[PRESET_NAME_MAX] = {};
+
+  TEST_ASSERT_TRUE(decodePresetRecordHeader(record.data(), record.size(), id, name));
+  TEST_ASSERT_EQUAL_UINT8(42, id);
+  TEST_ASSERT_EQUAL_STRING("剪映", name);
+
+  std::array<uint8_t, PRESET_RECORD_SIZE> future = record;
+  future[2] = 2;  // 未知版本：动作无法解码，但头部完好时名称仍可用于显示
+  writeLe16(future.data() + 148, crc16(future.data(), 148));
+  TEST_ASSERT_TRUE(decodePresetRecordHeader(future.data(), future.size(), id, name));
+  TEST_ASSERT_EQUAL_STRING("剪映", name);
+
+  std::array<uint8_t, PRESET_RECORD_SIZE> corrupt = record;
+  corrupt[148] ^= 0x01;
+  TEST_ASSERT_FALSE(decodePresetRecordHeader(corrupt.data(), corrupt.size(), id, name));
+
+  std::array<uint8_t, PRESET_RECORD_SIZE> badName = record;
+  badName[14] = 0xFF;
+  writeLe16(badName.data() + 148, crc16(badName.data(), 148));
+  TEST_ASSERT_FALSE(decodePresetRecordHeader(badName.data(), badName.size(), id, name));
+
+  TEST_ASSERT_FALSE(decodePresetRecordHeader(record.data(), record.size() - 1, id, name));
+  TEST_ASSERT_FALSE(decodePresetRecordHeader(nullptr, record.size(), id, name));
+}
+
+void testPresetManagerQuarantinesUnreadableRecord() {
+  seedInstalledPresets();
+  const std::array<uint8_t, PRESET_RECORD_SIZE> unknown = quarantineRecord(3, "B");
+
+  PresetManager manager;
+  manager.begin();
+  TEST_ASSERT_EQUAL_UINT8(3, manager.count());  // 其余预设照常加载，不再回退出厂
+  TEST_ASSERT_EQUAL_UINT8(1, manager.entryAt(0).id);
+  TEST_ASSERT_EQUAL_UINT8(2, manager.entryAt(1).id);
+  TEST_ASSERT_EQUAL_STRING("A", manager.entryAt(1).name);
+  TEST_ASSERT_EQUAL_UINT8(3, manager.entryAt(2).id);
+  TEST_ASSERT_EQUAL_STRING("B", manager.entryAt(2).name);  // 头部完好：沿用原名
+  // 活动预设（ID 3）本身无法使用：内存态改用第一套可读预设
+  TEST_ASSERT_EQUAL_UINT8(1, manager.activeId());
+  TEST_ASSERT_EQUAL_STRING("Test", manager.active().name);
+
+  std::array<uint8_t, PRESET_RECORD_SIZE> readBack = {};
+  TEST_ASSERT_EQUAL(PresetChangeResult::Ok, manager.read(3, readBack.data()));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(unknown.data(), readBack.data(), PRESET_RECORD_SIZE);
+  TEST_ASSERT_EQUAL(PresetChangeResult::Ok, manager.read(2, readBack.data()));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(recordOf(presetWith(2, "A")).data(), readBack.data(),
+                                PRESET_RECORD_SIZE);
+}
+
+void testPresetManagerKeepsQuarantinedRecordAcrossCommits() {
+  seedInstalledPresets();
+  const std::array<uint8_t, PRESET_RECORD_SIZE> unknown = quarantineRecord(3, "B");
+  PresetManager manager;
+  manager.begin();
+
+  manager.cycle();  // 提交后的 manifest 仍引用三套预设，隔离记录不被改写
+  TEST_ASSERT_EQUAL_UINT8(3, manager.count());
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(unknown.data(), nvs("p_03").data(), PRESET_RECORD_SIZE);
+
+  TEST_ASSERT_EQUAL(PresetChangeResult::Ok, manager.move(3, 1));  // 换序：按 ID 跟随
+  TEST_ASSERT_EQUAL_UINT8(3, manager.entryAt(0).id);
+  std::array<uint8_t, PRESET_RECORD_SIZE> readBack = {};
+  TEST_ASSERT_EQUAL(PresetChangeResult::Ok, manager.read(3, readBack.data()));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(unknown.data(), readBack.data(), PRESET_RECORD_SIZE);
+
+  TEST_ASSERT_EQUAL(PresetChangeResult::Ok, manager.remove(3));  // 删除：manifest 不再引用
+  TEST_ASSERT_EQUAL_UINT8(2, manager.count());
+  TEST_ASSERT_EQUAL(PresetChangeResult::NotFound, manager.read(3, readBack.data()));
+  // 记录本身按既有回收规则留在 NVS（上一份安装列表仍引用它），但已不可见
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(unknown.data(), nvs("p_03").data(), PRESET_RECORD_SIZE);
+}
+
+void testPresetManagerWriteOverQuarantinedRecord() {
+  seedInstalledPresets();
+  quarantineRecord(3, "B");
+  PresetManager manager;
+  manager.begin();
+
+  const std::array<uint8_t, PRESET_RECORD_SIZE> fixed = recordOf(presetWith(3, "B2"));
+  TEST_ASSERT_EQUAL(PresetChangeResult::Ok, manager.write(fixed.data(), PRESET_RECORD_SIZE));
+  TEST_ASSERT_EQUAL_STRING("B2", manager.entryAt(2).name);
+  std::array<uint8_t, PRESET_RECORD_SIZE> readBack = {};
+  TEST_ASSERT_EQUAL(PresetChangeResult::Ok, manager.read(3, readBack.data()));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(fixed.data(), readBack.data(), PRESET_RECORD_SIZE);
+}
+
+void testPresetManagerCorruptRecordGetsPlaceholderName() {
+  seedInstalledPresets();
+  nvs("p_02")[148] ^= 0x01;  // CRC 损坏：头部不可信
+
+  PresetManager manager;
+  manager.begin();
+  TEST_ASSERT_EQUAL_UINT8(3, manager.count());
+  TEST_ASSERT_EQUAL_UINT8(2, manager.entryAt(1).id);
+  TEST_ASSERT_EQUAL_STRING("?", manager.entryAt(1).name);
+  std::array<uint8_t, PRESET_RECORD_SIZE> readBack = {};
+  TEST_ASSERT_EQUAL(PresetChangeResult::Ok, manager.read(2, readBack.data()));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(nvs("p_02").data(), readBack.data(), PRESET_RECORD_SIZE);
+}
+
+void testPresetManagerMissingRecordStillFallsBack() {
+  seedInstalledPresets();
+  Preferences::store().erase("navio/p_03");  // 记录缺失：两个 manifest 槽都不可加载
+
+  PresetManager manager;
+  manager.begin();
+  TEST_ASSERT_EQUAL_UINT8(kPresetCount, manager.count());
+  TEST_ASSERT_EQUAL_UINT8(1, manager.activeId());
+}
+
+// 进入手势：toggle 立即发中键，30ms 后松开，150ms 后左键确认中心，再 30ms 松开进入旋转模式。
+constexpr uint32_t ENTER_MS = 2 * ASSISTIVE_ROTATE_CLICK_MS + ASSISTIVE_ROTATE_ENTER_WAIT_MS;
+
+void enterActive(AssistiveRotate& gesture, MockTransport& transport, uint32_t start = 0) {
+  gesture.toggle(transport, start);
+  gesture.tick(start + ASSISTIVE_ROTATE_CLICK_MS);
+  gesture.tick(start + ASSISTIVE_ROTATE_CLICK_MS + ASSISTIVE_ROTATE_ENTER_WAIT_MS);
+  gesture.tick(start + ENTER_MS);
+  TEST_ASSERT_TRUE(gesture.active());
+}
+
 void testAssistiveRotateSequenceAndReset() {
   MockTransport transport;
   AssistiveRotate gesture;
   gesture.toggle(transport, 0);
-  gesture.rotate(transport, 1);
+  gesture.rotate(transport, 1, 5);  // 进入过程中的转动先缓冲，不能覆盖在途的中键
   TEST_ASSERT_EQUAL_UINT32(1, transport.mouseReports.size());
   TEST_ASSERT_EQUAL_UINT8(4, transport.mouseReports[0].buttons);
 
-  gesture.tick(29);
+  gesture.tick(ASSISTIVE_ROTATE_CLICK_MS - 1);
   TEST_ASSERT_EQUAL_UINT32(1, transport.mouseReports.size());
-  gesture.tick(30);
-  gesture.tick(180);
-  gesture.tick(210);
+  gesture.tick(ASSISTIVE_ROTATE_CLICK_MS);
+  gesture.tick(ASSISTIVE_ROTATE_CLICK_MS + ASSISTIVE_ROTATE_ENTER_WAIT_MS);
+  gesture.tick(ENTER_MS);
   TEST_ASSERT_TRUE(gesture.active());
-  TEST_ASSERT_EQUAL_UINT32(4, transport.mouseReports.size());
+  TEST_ASSERT_EQUAL_UINT32(5, transport.mouseReports.size());
+  TEST_ASSERT_EQUAL_UINT8(0, transport.mouseReports[1].buttons);
   TEST_ASSERT_EQUAL_UINT8(1, transport.mouseReports[2].buttons);
+  TEST_ASSERT_EQUAL_UINT8(0, transport.mouseReports[3].buttons);
+  TEST_ASSERT_EQUAL_INT8(ASSISTIVE_ROTATE_STEP, transport.mouseReports[4].dx);
 
-  gesture.rotate(transport, 1);
-  gesture.rotate(transport, -1);
-  TEST_ASSERT_EQUAL_INT8(8, transport.mouseReports[4].dx);
-  TEST_ASSERT_EQUAL_INT8(-8, transport.mouseReports[5].dx);
+  gesture.rotate(transport, 1, ENTER_MS + 10);
+  gesture.rotate(transport, -1, ENTER_MS + 11);
+  TEST_ASSERT_EQUAL_INT8(ASSISTIVE_ROTATE_STEP, transport.mouseReports[5].dx);
+  TEST_ASSERT_EQUAL_INT8(-ASSISTIVE_ROTATE_STEP, transport.mouseReports[6].dx);
 
   gesture.toggle(transport, 500);
-  gesture.tick(530);
   TEST_ASSERT_FALSE(gesture.active());
-  TEST_ASSERT_EQUAL_UINT8(2, transport.mouseReports[6].buttons);
-  TEST_ASSERT_EQUAL_UINT8(0, transport.mouseReports[7].buttons);
+  gesture.tick(500 + ASSISTIVE_ROTATE_CLICK_MS - 1);
+  TEST_ASSERT_EQUAL_UINT32(8, transport.mouseReports.size());  // 退出右键保持满 30ms
+  gesture.tick(500 + ASSISTIVE_ROTATE_CLICK_MS);
+  TEST_ASSERT_EQUAL_UINT8(2, transport.mouseReports[7].buttons);
+  TEST_ASSERT_EQUAL_UINT8(0, transport.mouseReports[8].buttons);
 
-  gesture.toggle(transport, 1000);
-  gesture.reset();
-  TEST_ASSERT_EQUAL_UINT8(2, transport.mouseReports[9].buttons);
-  TEST_ASSERT_EQUAL_UINT8(0, transport.mouseReports[10].buttons);
   const size_t count = transport.mouseReports.size();
+  gesture.reset(600);  // 空闲时复位不发任何报告
   gesture.tick(2000);
   TEST_ASSERT_EQUAL_UINT32(count, transport.mouseReports.size());
   TEST_ASSERT_FALSE(gesture.active());
+}
+
+void testAssistiveRotateResetFromActiveSendsExitClick() {
+  MockTransport transport;
+  AssistiveRotate gesture;
+  enterActive(gesture, transport);
+  const size_t before = transport.mouseReports.size();
+
+  gesture.reset(300);  // 主机已在旋转模式：必须收到完整的退出右键
+  TEST_ASSERT_FALSE(gesture.active());
+  TEST_ASSERT_EQUAL_UINT8(2, transport.mouseReports[before].buttons);
+  gesture.tick(300 + ASSISTIVE_ROTATE_CLICK_MS - 1);
+  TEST_ASSERT_EQUAL_UINT32(before + 1, transport.mouseReports.size());
+  gesture.tick(300 + ASSISTIVE_ROTATE_CLICK_MS);
+  TEST_ASSERT_EQUAL_UINT8(0, transport.mouseReports[before + 1].buttons);
+
+  const size_t count = transport.mouseReports.size();
+  gesture.tick(1000);
+  TEST_ASSERT_EQUAL_UINT32(count, transport.mouseReports.size());
+}
+
+void testAssistiveRotateResetDuringEntryDropsPress() {
+  MockTransport transport;
+  AssistiveRotate gesture;
+  gesture.toggle(transport, 0);
+  gesture.tick(ASSISTIVE_ROTATE_CLICK_MS);  // 中键已松开，主机停在辅助触控菜单
+  const size_t before = transport.mouseReports.size();
+
+  gesture.reset(100);  // 主机还没进入旋转模式：只撤掉在途按下，不发退出右键
+  TEST_ASSERT_FALSE(gesture.active());
+  TEST_ASSERT_EQUAL_UINT32(before + 1, transport.mouseReports.size());
+  TEST_ASSERT_EQUAL_UINT8(0, transport.mouseReports[before].buttons);
+  gesture.tick(1000);
+  TEST_ASSERT_EQUAL_UINT32(before + 1, transport.mouseReports.size());
+
+  gesture.toggle(transport, 2000);  // 中键按下还在途时复位
+  const size_t inFlight = transport.mouseReports.size();
+  TEST_ASSERT_EQUAL_UINT8(4, transport.mouseReports[inFlight - 1].buttons);
+  gesture.reset(2010);
+  TEST_ASSERT_EQUAL_UINT32(inFlight + 1, transport.mouseReports.size());
+  TEST_ASSERT_EQUAL_UINT8(0, transport.mouseReports[inFlight].buttons);
+  gesture.tick(3000);
+  TEST_ASSERT_EQUAL_UINT32(inFlight + 1, transport.mouseReports.size());
+}
+
+void testAssistiveRotateBuffersRotationDuringEntry() {
+  MockTransport transport;
+  AssistiveRotate gesture;
+  gesture.toggle(transport, 0);
+  gesture.rotate(transport, 1, 5);
+  gesture.rotate(transport, 1, 6);
+  gesture.rotate(transport, -1, 7);
+  TEST_ASSERT_EQUAL_UINT32(1, transport.mouseReports.size());
+  gesture.tick(ASSISTIVE_ROTATE_CLICK_MS);
+  gesture.tick(ASSISTIVE_ROTATE_CLICK_MS + ASSISTIVE_ROTATE_ENTER_WAIT_MS);
+  gesture.tick(ENTER_MS);
+  TEST_ASSERT_TRUE(gesture.active());
+  TEST_ASSERT_EQUAL_INT8(ASSISTIVE_ROTATE_STEP, transport.mouseReports.back().dx);
+
+  // 单次报告的 X 上限是 ±127：进入缓冲与在途位移都饱和，不回绕
+  gesture.reset(900);
+  gesture.tick(900 + ASSISTIVE_ROTATE_CLICK_MS);
+  gesture.toggle(transport, 1000);
+  for (uint32_t i = 0; i < 20; ++i) gesture.rotate(transport, 1, 1001 + i);
+  gesture.tick(1000 + ASSISTIVE_ROTATE_CLICK_MS);
+  gesture.tick(1000 + ASSISTIVE_ROTATE_CLICK_MS + ASSISTIVE_ROTATE_ENTER_WAIT_MS);
+  gesture.tick(1000 + ENTER_MS);
+  TEST_ASSERT_TRUE(gesture.active());
+  TEST_ASSERT_EQUAL_INT8(127, transport.mouseReports.back().dx);
+
+  const size_t before = transport.mouseReports.size();
+  transport.deliver = false;  // 旋转中报告送不出去：位移累加，不重复发送
+  for (uint32_t i = 0; i < 20; ++i) gesture.rotate(transport, 1, 2000 + i);
+  TEST_ASSERT_EQUAL_UINT32(before, transport.mouseReports.size());
+  transport.deliver = true;
+  gesture.tick(2100);
+  TEST_ASSERT_EQUAL_UINT32(before + 1, transport.mouseReports.size());
+  TEST_ASSERT_EQUAL_INT8(127, transport.mouseReports.back().dx);
+}
+
+void testAssistiveRotateToggleDuringEntryExitsAfterEnter() {
+  MockTransport transport;
+  AssistiveRotate gesture;
+  gesture.toggle(transport, 0);
+  gesture.toggle(transport, 100);  // 进入过程中再次按下：不发报告，记下退出意图
+  TEST_ASSERT_EQUAL_UINT32(1, transport.mouseReports.size());
+  gesture.tick(ASSISTIVE_ROTATE_CLICK_MS);
+  gesture.tick(ASSISTIVE_ROTATE_CLICK_MS + ASSISTIVE_ROTATE_ENTER_WAIT_MS);
+  gesture.tick(ENTER_MS);
+  TEST_ASSERT_FALSE(gesture.active());
+  TEST_ASSERT_EQUAL_UINT8(0, transport.mouseReports[3].buttons);
+  TEST_ASSERT_EQUAL_UINT8(2, transport.mouseReports[4].buttons);  // 进入完成后立即退出
+  gesture.tick(ENTER_MS + ASSISTIVE_ROTATE_CLICK_MS);
+  TEST_ASSERT_EQUAL_UINT8(0, transport.mouseReports[5].buttons);
+
+  const size_t count = transport.mouseReports.size();
+  gesture.tick(1000);
+  TEST_ASSERT_EQUAL_UINT32(count, transport.mouseReports.size());
+}
+
+void testAssistiveRotateRetriesReportsUntilDelivered() {
+  MockTransport transport;
+  AssistiveRotate gesture;
+  enterActive(gesture, transport);
+  gesture.reset(300);  // 退出右键按下已送达
+  transport.deliver = false;
+  gesture.tick(300 + ASSISTIVE_ROTATE_CLICK_MS);  // 松开被传输层拒收
+  const size_t before = transport.mouseReports.size();
+  TEST_ASSERT_EQUAL_UINT8(2, transport.mouseReports[before - 1].buttons);
+  transport.deliver = true;
+  gesture.tick(300 + ASSISTIVE_ROTATE_CLICK_MS + 1);  // 下一拍重试：主机不能停在右键按住
+  TEST_ASSERT_EQUAL_UINT32(before + 1, transport.mouseReports.size());
+  TEST_ASSERT_EQUAL_UINT8(0, transport.mouseReports[before].buttons);
+  gesture.tick(1000);
+  TEST_ASSERT_EQUAL_UINT32(before + 1, transport.mouseReports.size());
+}
+
+void testAssistiveRotateAbortsWhenReportsCannotBeDelivered() {
+  MockTransport transport;
+  AssistiveRotate gesture;
+  transport.deliver = false;
+  gesture.toggle(transport, 0);
+  gesture.tick(ASSISTIVE_ROTATE_DELIVERY_TIMEOUT_MS - 1);
+  TEST_ASSERT_EQUAL_UINT32(0, transport.mouseReports.size());
+  gesture.tick(ASSISTIVE_ROTATE_DELIVERY_TIMEOUT_MS);  // 超过重试上限：整体中止
+  transport.deliver = true;
+  gesture.tick(ASSISTIVE_ROTATE_DELIVERY_TIMEOUT_MS + 1000);
+  TEST_ASSERT_EQUAL_UINT32(0, transport.mouseReports.size());  // 没有迟到的报告
+  TEST_ASSERT_FALSE(gesture.active());
+
+  gesture.toggle(transport, 5000);  // 中止后可以重新进入
+  TEST_ASSERT_EQUAL_UINT32(1, transport.mouseReports.size());
+  TEST_ASSERT_EQUAL_UINT8(4, transport.mouseReports[0].buttons);
+}
+
+void testAssistiveRotateDeliveryGatesStageAdvance() {
+  MockTransport transport;
+  AssistiveRotate gesture;
+  transport.deliver = false;
+  gesture.toggle(transport, 0);  // 中键按下送不出去
+  transport.deliver = true;
+  gesture.tick(ASSISTIVE_ROTATE_DELIVERY_TIMEOUT_MS);  // 重试送达后才推进，并立即松开
+  TEST_ASSERT_EQUAL_UINT32(2, transport.mouseReports.size());
+  TEST_ASSERT_EQUAL_UINT8(4, transport.mouseReports[0].buttons);
+  TEST_ASSERT_EQUAL_UINT8(0, transport.mouseReports[1].buttons);
+  gesture.tick(ASSISTIVE_ROTATE_DELIVERY_TIMEOUT_MS + ASSISTIVE_ROTATE_CLICK_MS);
+  TEST_ASSERT_EQUAL_UINT8(0, transport.mouseReports[1].buttons);
+}
+
+void testAssistiveRotateDiscardsStaleTransport() {
+  MockTransport first, second;
+  AssistiveRotate gesture;
+  enterActive(gesture, first);
+  gesture.toggle(second, ENTER_MS + 1);  // 传输已更换：旧手势作废，在新传输上重新进入
+  TEST_ASSERT_FALSE(gesture.active());
+  TEST_ASSERT_EQUAL_UINT32(4, first.mouseReports.size());
+  TEST_ASSERT_EQUAL_UINT32(1, second.mouseReports.size());
+  TEST_ASSERT_EQUAL_UINT8(4, second.mouseReports[0].buttons);
 }
 
 void testPresetWaitsForTickBeforeShowing() {
@@ -283,6 +619,7 @@ void setUp() {
   fakeMillis = 0;
   fakeNeoPixelPixels.clear();
   fakeNeoPixelFrames.clear();
+  Preferences::store().clear();
 }
 
 void tearDown() {}
@@ -292,7 +629,21 @@ int main() {
   RUN_TEST(testPresetRecordRoundTrip);
   RUN_TEST(testPresetRecordRejectsMalformedRecords);
   RUN_TEST(testTouchGestureRecordRoundTrip);
+  RUN_TEST(testPresetRecordHeaderForUnreadableRecords);
+  RUN_TEST(testPresetManagerQuarantinesUnreadableRecord);
+  RUN_TEST(testPresetManagerKeepsQuarantinedRecordAcrossCommits);
+  RUN_TEST(testPresetManagerWriteOverQuarantinedRecord);
+  RUN_TEST(testPresetManagerCorruptRecordGetsPlaceholderName);
+  RUN_TEST(testPresetManagerMissingRecordStillFallsBack);
   RUN_TEST(testAssistiveRotateSequenceAndReset);
+  RUN_TEST(testAssistiveRotateResetFromActiveSendsExitClick);
+  RUN_TEST(testAssistiveRotateResetDuringEntryDropsPress);
+  RUN_TEST(testAssistiveRotateBuffersRotationDuringEntry);
+  RUN_TEST(testAssistiveRotateToggleDuringEntryExitsAfterEnter);
+  RUN_TEST(testAssistiveRotateRetriesReportsUntilDelivered);
+  RUN_TEST(testAssistiveRotateAbortsWhenReportsCannotBeDelivered);
+  RUN_TEST(testAssistiveRotateDeliveryGatesStageAdvance);
+  RUN_TEST(testAssistiveRotateDiscardsStaleTransport);
   RUN_TEST(testPresetWaitsForTickBeforeShowing);
   RUN_TEST(testChannelFeedbackOwnsFramesAndRestoresPreset);
   RUN_TEST(testIdlePreservesStatusAndShutdownFlushesImmediately);

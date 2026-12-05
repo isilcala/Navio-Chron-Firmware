@@ -97,8 +97,6 @@ equal(flasherSource.includes('value="/release/latest/manifest.json"'), true,
   "local flasher uses the generated latest manifest");
 equal(editorSource.includes("LOCAL_SERVER ? '/release/latest/manifest.json'"), true,
   "local editor update check uses the generated latest manifest");
-equal(flasherSource.includes("window.addEventListener('load', () => { setStage('connect'); run(loadRelease); });"), true,
-  "flasher loads the manifest colocated with each workspace");
 equal(flasherSource.includes("fetch(url, { cache: 'no-store' })") &&
       flasherSource.includes("fetch(new URL(image.file, releaseBase), { cache: 'no-store' })"), true,
   "latest manifest and images bypass HTTP cache");

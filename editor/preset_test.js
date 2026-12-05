@@ -16,10 +16,21 @@ function sample() {
   preset.actions[16] = { kind: P.Kind.Wheel, mods: 4, code: 0, wheelDy: 1 };
   preset.actions[17] = { kind: P.Kind.Consumer, mods: 0, code: 0xCD, wheelDy: 0 };
   preset.actions[18] = { kind: P.Kind.KeyChord, mods: 8, code: 0, wheelDy: 0 };
-  preset.actions[14] = { kind: P.Kind.TouchGesture, mods: 0, code: P.TouchGesture.AssistiveRotate, wheelDy: 0 };
-  preset.actions[19] = { kind: P.Kind.TouchGesture, mods: 0, code: P.TouchGesture.AssistiveRotate, wheelDy: 0 };
   preset.actions[P.SIDE_KEY_SLOT] = { kind: P.Kind.KeyChord, mods: 0x80, code: 0xE7, wheelDy: 0 };
   return preset;
+}
+// TouchGesture 只在 iPadOS 平台有效，所以带手势的样本单独构造
+function gestureSample(platform = "ipad") {
+  const preset = sample();
+  preset.platform = platform;
+  preset.actions[14] = { kind: P.Kind.TouchGesture, mods: 0, code: P.TouchGesture.AssistiveRotate, wheelDy: 0 };
+  preset.actions[19] = { kind: P.Kind.TouchGesture, mods: 0, code: P.TouchGesture.AssistiveRotate, wheelDy: 0 };
+  return preset;
+}
+function reseal(record) {
+  const crc = P.crc16(record.subarray(0, 148));
+  record.set([crc & 255, crc >> 8], 148);
+  return record;
 }
 
 equal(P.ACTION_COUNT, 22, "22 action slots including SideKey");
@@ -39,6 +50,11 @@ equal(P.KEY_OPTIONS.filter(option => option.group === "keypad").map(option => op
 equal(P.KEY_OPTIONS.find(option => option.code === 0x59).label, "小键盘 1", "keypad summary label is explicit");
 equal(P.KEY_OPTIONS.find(option => option.code === 0x59).optionLabel, "1", "keypad option uses a short grouped label");
 equal(P.presetErrors(sample()).length, 0, "sample preset is valid");
+equal(P.presetErrors(gestureSample()).length, 0, "iPad gesture preset is valid");
+equal(P.presetErrors(gestureSample("win")).length, 2, "TouchGesture rejected on a Windows preset");
+equal(P.presetErrors(gestureSample("win"))[0], "Action 14: TouchGesture requires the iPad platform",
+  "non-iPad gesture error names the first offending slot");
+equal(P.presetErrors(gestureSample("mac")).length, 2, "TouchGesture rejected on a macOS preset");
 equal(P.actionError({ kind: P.Kind.KeyChord, mods: 0, code: 0, wheelDy: 0 }, true) !== null, true,
   "empty KeyChord rejected");
 equal(P.actionError({ kind: P.Kind.KeyChord, mods: 1, code: 0, wheelDy: 0 }, true), null,
@@ -88,11 +104,18 @@ equal(decoded.actions[0].code, 0x06, "button action round trip");
 equal(decoded.actions[16].wheelDy, 1, "encoder Wheel round trip");
 equal(decoded.actions[17].kind, P.Kind.Consumer, "encoder Consumer round trip");
 equal(decoded.actions[18].mods, 8, "modifier-only encoder action round trip");
-equal(decoded.actions[14].kind, P.Kind.TouchGesture, "button TouchGesture round trip");
-equal(decoded.actions[19].code, P.TouchGesture.AssistiveRotate, "encoder TouchGesture round trip");
 equal(decoded.actions[P.SIDE_KEY_SLOT].mods, 0x80, "SideKey modifiers preserved");
 equal(decoded.actions[P.SIDE_KEY_SLOT].code, 0xE7, "SideKey code preserved");
 sameBytes(P.encodePresetRecord(decoded), encoded, "encode/decode/encode is byte-identical");
+const gestureEncoded = P.encodePresetRecord(gestureSample());
+const gestureDecoded = P.decodePresetRecord(gestureEncoded);
+equal(gestureDecoded.platform, "ipad", "gesture preset keeps the iPad platform");
+equal(gestureDecoded.actions[14].kind, P.Kind.TouchGesture, "button TouchGesture round trip");
+equal(gestureDecoded.actions[19].code, P.TouchGesture.AssistiveRotate, "encoder TouchGesture round trip");
+sameBytes(P.encodePresetRecord(gestureDecoded), gestureEncoded, "gesture encode/decode/encode is byte-identical");
+const winGesture = gestureEncoded.slice();
+winGesture[13] = 0;
+throws(() => P.decodePresetRecord(reseal(winGesture)), "TouchGesture on a non-iPad record rejected");
 const badCrc = encoded.slice(); badCrc[148] ^= 1;
 throws(() => P.decodePresetRecord(badCrc), "bad CRC rejected");
 const badVersion = encoded.slice(); badVersion[2] = 2;
@@ -108,7 +131,7 @@ throws(() => P.decodePresetRecord(badAction), "invalid action payload rejected")
 equal(P.actionLabel(sample().actions[0]), "Ctrl+C", "short action label");
 equal(P.actionLabel(sample().actions[16]), "Alt+滚轮+1", "encoder label includes direction");
 equal(P.actionLabel(sample().actions[18]), "Win", "modifier-only action omits zero usage code");
-equal(P.actionLabel(sample().actions[14], "ipad"), "iPad 辅助触控旋转", "TouchGesture label is explicit");
+equal(P.actionLabel(gestureSample().actions[14], "ipad"), "iPad 辅助触控旋转", "TouchGesture label is explicit");
 equal(P.actionLabel({ kind: P.Kind.KeyChord, mods: 1, code: 0x1E, wheelDy: 0 }), "Ctrl+1",
   "main keyboard digit keeps its concise label");
 equal(P.actionLabel({ kind: P.Kind.KeyChord, mods: 1, code: 0x59, wheelDy: 0 }), "Ctrl+小键盘 1",

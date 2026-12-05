@@ -15,11 +15,12 @@ class UsbTransport : public ITransport {
   void releaseAll() override;
   void consumerPress(uint16_t usage) override;
   void consumerRelease(uint16_t usage) override;
-  void mouseReport(uint8_t buttons, int8_t dx, int8_t dy) override;
+  bool mouseReport(uint8_t buttons, int8_t dx, int8_t dy) override;
   void mouseWheel(int8_t dy) override;
 
  private:
   HidInputState state_;
+  uint8_t mouseButtons_ = 0;  // 最近一次鼠标报告的按钮状态，供滚轮报告沿用
   void sendKeyboardReport_();
   void sendConsumerReport_();
 };

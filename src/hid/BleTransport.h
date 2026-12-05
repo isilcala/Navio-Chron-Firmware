@@ -29,7 +29,7 @@ class BleTransport : public ITransport, public IBleBondManager {
   void releaseAll() override;
   void consumerPress(uint16_t usage) override;
   void consumerRelease(uint16_t usage) override;
-  void mouseReport(uint8_t buttons, int8_t dx, int8_t dy) override;
+  bool mouseReport(uint8_t buttons, int8_t dx, int8_t dy) override;
   void mouseWheel(int8_t dy) override;
 
   bool enterPairing();
@@ -85,6 +85,7 @@ class BleTransport : public ITransport, public IBleBondManager {
   bool reportReady_(uint8_t reportId) const;
   void sendKeyboardReport_();
   void sendConsumerReport_();
+  bool sendMouseReport_(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel);
   uint32_t bondUsedSeq_(const BleBondAddress& address);
   void markBondUsed_();
   bool wasBondedAtPairingStart_(const BleBondAddress& address) const;
@@ -95,6 +96,9 @@ class BleTransport : public ITransport, public IBleBondManager {
   void saveCurrentChannel_();
   bool lastNotifyOk_ = false;
   bool primed_ = false;  // 连接后首帧报告需预热（主机握手期会丢弃）
+  bool primedMouse_ = false;
+  uint32_t primedMouseAt_ = 0;
+  uint8_t mouseButtons_ = 0;  // 最近一次鼠标报告的按钮状态，供滚轮报告沿用
 
   bool connected_ = false;
   uint8_t subscriptions_ = 0;

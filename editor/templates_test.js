@@ -155,12 +155,27 @@ for (const template of loaded.templates)
   assert(!/ (Win|Mac|iPad)$/.test(template.name), `name embeds platform: ${template.name}`);
 ok("template names do not embed platform labels");
 
+// 官方 Procreate 模板保持通用快捷键；辅助触控旋转只在独立的实验模板里（D46）。
+// 两套都逐槽对照完整基线：只抽查几个槽位会漏掉"某个键被顺手改掉"的回归。
 const procreate = loaded.templates.find(template => template.templateId === "procreate");
-for (const slot of [13, 18, 19])
-  assert(JSON.stringify(procreate.actions[slot]) === JSON.stringify({ kind: P.Kind.TouchGesture, mods: 0, code: 1, wheelDy: 0 }),
-    `Procreate AssistiveRotate slot ${slot}`);
-assert(JSON.stringify(procreate.actions[14]) === JSON.stringify({ kind: P.Kind.KeyChord, mods: 8, code: 14, wheelDy: 0 }),
-  "Procreate wheel press keeps Actions as Cmd+K");
-ok("Procreate test template wires large press/rotation and moves Actions to wheel press");
+const procreateRotate = loaded.templates.find(template => template.templateId === "procreate-rotate");
+assert(procreateRotate, "Procreate rotation experiment template present");
+assert(procreateRotate.name !== procreate.name, "experiment template is listed separately from the official one");
+const none = { kind: P.Kind.None, mods: 0, code: 0, wheelDy: 0 };
+const touch = { kind: P.Kind.TouchGesture, mods: 0, code: 1, wheelDy: 0 };
+const procreateBaseline = {
+  0: k(8, 0x1D), 1: k(10, 0x1D), 2: k(0, 0x2C), 3: k(0, 0x0E), 4: k(0, 0x08), 5: k(0, 0x0F),
+  6: k(0, 0x1B), 7: k(0, 0x52), 8: k(0, 0x06), 9: k(0, 0x50), 10: k(0, 0x51), 11: k(0, 0x4F),
+  12: k(0, 0x16), 13: k(8, 0x0E), 14: k(0, 0x17), 15: none, 16: k(0, 0x30), 17: k(0, 0x2F),
+  18: k(2, 0x30), 19: k(2, 0x2F), 20: w(0, 1), 21: w(0, -1),
+};
+function assertSlots(template, baseline, name) {
+  for (let slot = 0; slot < P.ACTION_COUNT; ++slot)
+    assert(JSON.stringify(template.actions[slot]) === JSON.stringify(baseline[slot]), `${name} slot ${slot}`);
+  ok(`${name}: all ${P.ACTION_COUNT} slots match the baseline`);
+}
+assertSlots(procreate, procreateBaseline, "official Procreate");
+assertSlots(procreateRotate, { ...procreateBaseline, 13: touch, 14: k(8, 0x0E), 18: touch, 19: touch },
+  "Procreate rotation experiment");
 
 console.log(`\nAll ${passed} checks passed.`);

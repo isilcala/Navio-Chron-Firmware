@@ -152,6 +152,11 @@
       "order": 260
     },
     {
+      "file": "procreate-rotate.json",
+      "templateId": "procreate-rotate",
+      "order": 265
+    },
+    {
       "file": "f13-macro.json",
       "templateId": "f13-macro",
       "order": 270

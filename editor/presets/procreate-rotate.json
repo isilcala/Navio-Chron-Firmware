@@ -1,0 +1,156 @@
+{
+  "schemaVersion": 1,
+  "product": "navio-chron",
+  "record": 1,
+  "metadata": {
+    "author": "experimental",
+    "templateId": "procreate-rotate",
+    "order": 265,
+    "description": "Procreate iPad 旋转实验（需测试固件）：大旋钮下压+转动=辅助触控旋转；垂直滚轮下压=⌘K、滚动缩放；中央旋钮调笔刷/选区"
+  },
+  "preset": {
+    "id": 33,
+    "name": "Procreate 旋转",
+    "accent": [
+      176,
+      112,
+      232
+    ],
+    "rgbMode": 1,
+    "platform": "ipad",
+    "actions": [
+      {
+        "kind": 1,
+        "mods": 8,
+        "code": 29,
+        "wheelDy": 0
+      },
+      {
+        "kind": 1,
+        "mods": 10,
+        "code": 29,
+        "wheelDy": 0
+      },
+      {
+        "kind": 1,
+        "mods": 0,
+        "code": 44,
+        "wheelDy": 0
+      },
+      {
+        "kind": 1,
+        "mods": 0,
+        "code": 14,
+        "wheelDy": 0
+      },
+      {
+        "kind": 1,
+        "mods": 0,
+        "code": 8,
+        "wheelDy": 0
+      },
+      {
+        "kind": 1,
+        "mods": 0,
+        "code": 15,
+        "wheelDy": 0
+      },
+      {
+        "kind": 1,
+        "mods": 0,
+        "code": 27,
+        "wheelDy": 0
+      },
+      {
+        "kind": 1,
+        "mods": 0,
+        "code": 82,
+        "wheelDy": 0
+      },
+      {
+        "kind": 1,
+        "mods": 0,
+        "code": 6,
+        "wheelDy": 0
+      },
+      {
+        "kind": 1,
+        "mods": 0,
+        "code": 80,
+        "wheelDy": 0
+      },
+      {
+        "kind": 1,
+        "mods": 0,
+        "code": 81,
+        "wheelDy": 0
+      },
+      {
+        "kind": 1,
+        "mods": 0,
+        "code": 79,
+        "wheelDy": 0
+      },
+      {
+        "kind": 1,
+        "mods": 0,
+        "code": 22,
+        "wheelDy": 0
+      },
+      {
+        "kind": 4,
+        "mods": 0,
+        "code": 1,
+        "wheelDy": 0
+      },
+      {
+        "kind": 1,
+        "mods": 8,
+        "code": 14,
+        "wheelDy": 0
+      },
+      {
+        "kind": 0,
+        "mods": 0,
+        "code": 0,
+        "wheelDy": 0
+      },
+      {
+        "kind": 1,
+        "mods": 0,
+        "code": 48,
+        "wheelDy": 0
+      },
+      {
+        "kind": 1,
+        "mods": 0,
+        "code": 47,
+        "wheelDy": 0
+      },
+      {
+        "kind": 4,
+        "mods": 0,
+        "code": 1,
+        "wheelDy": 0
+      },
+      {
+        "kind": 4,
+        "mods": 0,
+        "code": 1,
+        "wheelDy": 0
+      },
+      {
+        "kind": 3,
+        "mods": 0,
+        "code": 0,
+        "wheelDy": 1
+      },
+      {
+        "kind": 3,
+        "mods": 0,
+        "code": 0,
+        "wheelDy": -1
+      }
+    ]
+  }
+}

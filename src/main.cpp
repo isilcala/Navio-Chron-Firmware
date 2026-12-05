@@ -56,7 +56,7 @@ struct EncoderPulse {
 static EncoderPulse s_encoderPulses[8];
 
 static void releaseAllActions() {
-  assistiveRotate.reset();
+  assistiveRotate.reset(millis());
   transport->releaseAll();
   leds.releaseKeys();
   for (Action& action : s_buttonActions) action = Action{};
@@ -110,7 +110,13 @@ static void updateLinkMode() {
     updateBleModeLed();
   }
 #endif
-  if (desired != transport) {
+  // BLE 链路断开而传输指针不变（USB 未插时 desired 始终是 BLE）：必须像换传输一样清掉
+  // 保持中的动作与旋转手势，否则重连后固件仍以为处于旋转模式，下一次按下会发"退出"（D46）。
+  static bool bleLinkUp = false;
+  const bool bleLinkUpNow = bleTransport.isConnected();
+  const bool bleLinkLost = transport == &bleTransport && bleLinkUp && !bleLinkUpNow;
+  bleLinkUp = bleLinkUpNow;
+  if (desired != transport || bleLinkLost) {
     releaseAllActions();
     transport = desired;
   }
@@ -327,11 +333,13 @@ static void showSideHoldProgress(uint32_t heldMs) {
 }
 
 static void selectBluetoothChannel(uint8_t channel) {
+  releaseAllActions();  // 选台会断开当前 BLE 主机：手势与保持中的动作立即作废
   if (channel != bleTransport.currentChannel()) bleTransport.selectChannel(channel);
   leds.showChannelFeedback(channel);
 }
 
 static void enterPairingMode() {
+  releaseAllActions();  // 配对会断开当前 BLE 主机：手势与保持中的动作立即作废
   bleTransport.enterPairing();
 }
 
@@ -340,6 +348,7 @@ static void checkLongPressActions() {
   // 短按=当前传输发测试键 'a'（未焊接阶段的 BLE 链路验证手段）
   static uint32_t bootHeldSince = 0;
   static bool bootArmed = false;
+  static uint32_t bootTestReleaseAt = 0;  // 测试键 'a' 的非阻塞释放时刻
   if (digitalRead(PIN_BOOT_KEY) == LOW) {
     if (!bootArmed) {
       bootArmed = true;
@@ -356,9 +365,13 @@ static void checkLongPressActions() {
       transport->pressChord(MOD_NONE, HID_A);
       bool ok = (transport == &bleTransport) ? bleTransport.lastSendOk() : true;
       rgbLedWrite(PIN_BOARD_RGB, ok ? 0 : 60, ok ? 60 : 0, 0);
-      delay(300);
-      transport->releaseChord(MOD_NONE, HID_A);
+      // 释放改为到期后由后续轮询完成：阻塞 delay 会拉长手势的点击时序（D46）。
+      bootTestReleaseAt = millis() + BOOT_TEST_KEY_HOLD_MS;
     }
+  }
+  if (bootTestReleaseAt && static_cast<int32_t>(millis() - bootTestReleaseAt) >= 0) {
+    bootTestReleaseAt = 0;
+    transport->releaseChord(MOD_NONE, HID_A);
   }
 
   // 侧键单击/长按（直接读矩阵位，不经消抖层）
@@ -534,7 +547,7 @@ static void dispatchEncoder(Enc id, int8_t dir) {
       break;
     case Action::TouchGesture:
       if (a.code == TOUCH_GESTURE_ASSISTIVE_ROTATE)
-        assistiveRotate.rotate(*transport, dir);
+        assistiveRotate.rotate(*transport, dir, millis());
       break;
     default:
       break;

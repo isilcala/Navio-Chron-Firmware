@@ -14,12 +14,13 @@ function throws(fn, pattern, name) {
 }
 
 const source = P.createEmptyPreset(42, "剪辑预设");
-source.platform = "mac";
+source.platform = "ipad";  // 样本带 TouchGesture，只在 iPadOS 平台有效
 source.accent = [49, 168, 255];
 source.rgbMode = 8;
 source.actions[0] = { kind: 1, mods: 10, code: 29, wheelDy: 0 };
 source.actions[16] = { kind: 3, mods: 4, code: 0, wheelDy: -2 };
 source.actions[14] = { kind: 4, mods: 0, code: 1, wheelDy: 0 };
+const withoutGesture = { ...source, actions: source.actions.map(action => action.kind === 4 ? P.emptyAction() : action) };
 const original = JSON.stringify(source);
 const text = IO.serializePreset(source);
 const parsed = IO.parsePreset(text);
@@ -57,6 +58,9 @@ const invalidAction = P.clonePreset(source);
 invalidAction.actions[0] = { kind: 3, mods: 0, code: 0, wheelDy: 1 };
 throws(() => IO.parsePreset(JSON.stringify({ ...envelope, preset: invalidAction })), /预设内容无效/, "Wheel on a button rejected");
 throws(() => IO.parsePreset(JSON.stringify({ ...envelope, preset: { ...source, platform: "android" } })), /不支持的平台/, "unknown platform rejected");
+throws(() => IO.parsePreset(JSON.stringify({ ...envelope, preset: { ...source, platform: "mac" } })), /iPad platform/, "TouchGesture on a non-iPad platform rejected");
+equal(IO.parsePreset(JSON.stringify({ ...envelope, preset: { ...withoutGesture, platform: "mac" } })).platform, "mac",
+  "platform tag survives import");
 throws(() => IO.parsePreset(JSON.stringify({ ...envelope, preset: { ...source, name: "x".repeat(24) } })), /预设内容无效/, "overlong UTF-8 name rejected");
 throws(() => IO.parsePreset(` ${" ".repeat(IO.MAX_IMPORT_BYTES + 1)} `), /过大/, "oversized input rejected");
 throws(() => IO.serializePreset({ ...source, id: 999 }), /预设内容无效/, "invalid preset cannot be exported");

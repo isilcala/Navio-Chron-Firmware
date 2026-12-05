@@ -65,7 +65,8 @@
 每个编码器使用一个热点，右侧面板按“逆时针、顺时针”旋转组 → 分割线 → 下压排列。
 `enc[0]=顺时针`，`enc[1]=逆时针`；旋转槽与按钮槽都允许 KeyChord / Consumer / TouchGesture，旋转槽另允许 Wheel。
 iPad 预设提供实验性的“辅助触控旋转”手势；离线编辑与导出不受设备限制，写入前检查固件
-`GET_INFO.features` 是否包含 `assistiveRotate`，旧固件明确拒绝。
+`GET_INFO.features` 是否包含 `assistiveRotate`，旧固件明确拒绝。TouchGesture 只在 iPadOS 平台有效：
+平台切走后动作类型仍如实显示，但整套预设校验失败，不能保存或安装。
 
 动作约束与 `docs/PRESET_SCHEMA.md` 一致：
 
@@ -96,8 +97,9 @@ iPad 预设提供实验性的“辅助触控旋转”手势；离线编辑与导
 - 旧 `originTemplateId` 只用于已有用户的模板升级决定；新的显式来源副本不继承模板更新绑定。
 - 项目模板以 `editor/presets/` 下“一预设一 JSON”维护，索引由 `tools/build_templates.js` 生成并提交；
   单条损坏跳过并警示，索引或整库失败进入错误态，不静默降级。
-- 项目模板共 32 套：JianYing、CapCut、万兴喵影、必剪、Resolve、Premiere、After Effects、Blender、Illustrator、Photoshop、
-  Lightroom Classic、Capture One、Clip Studio Paint、Krita 各有 Win/Mac，另有 Final Cut Pro Mac、Procreate iPad、F13 Macro、Test。
+- 项目模板共 33 套：JianYing、CapCut、万兴喵影、必剪、Resolve、Premiere、After Effects、Blender、Illustrator、Photoshop、
+  Lightroom Classic、Capture One、Clip Studio Paint、Krita 各有 Win/Mac，另有 Final Cut Pro Mac、Procreate iPad、
+  Procreate 旋转实验 iPad（实验，非 official）、F13 Macro、Test。
   顺序按剪辑/动效/3D、矢量/修图、绘画、工具排列；显示名不带平台词，平台由 chip 呈现；Mac/iPad 的 Cmd=左 GUI、Option=Alt。
 - 主题色采用软件品牌或图标的识别色，同软件跨平台变体保持一致，Test 固定纯白；不使用随机配色。
   既有固件出厂预设的 accent 不随网页模板整理而改变。

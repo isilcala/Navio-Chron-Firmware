@@ -145,9 +145,6 @@ HELLO 与 app0/UNDEFINED 已实测通过。其他 VID/PID 不自动复位，统�
   `eraseAll=false`；只能取得 Web Serial、无法确认身份时默认 `eraseAll=true` 获得干净起点。
   确认页必须明确显示“保留预设”或“擦除设备数据”。后续可实测仅擦 NVS 区域的优化，不作为首版依赖。
 - manifest、图片和页面必须满足 HTTPS/CORS；第三方依赖固定版本并记录来源与许可证。
-- 测试编辑器与固件组成独立 `procreate-test-workspace` Artifact。测试分支只构建和上传，
-  main 手工发布时可按 run ID 注入 `testing/procreate/`；普通 main 部署不包含该目录。
-  刷写页读取同目录 manifest，不使用 `channel` 参数或跨工作区路径映射。
 - 高级选项中的自定义 manifest 仍是开发者显式诊断入口，不提供私密访问或固件来源签名。
 
 首版不把签名作为伪装成已有能力的卖点；公开分发前另评审发布签名与信任链。

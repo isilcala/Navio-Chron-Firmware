@@ -102,12 +102,18 @@ void UsbTransport::sendConsumerReport_() {
   if (reportsReady()) consumer.sendReport16(REPORT_ID_CONSUMER, state_.consumerUsage());
 }
 
-void UsbTransport::mouseReport(uint8_t buttons, int8_t dx, int8_t dy) {
-  if (reportsReady()) mouse.mouseReport(REPORT_ID_MOUSE, buttons, dx, dy, 0, 0);
+bool UsbTransport::mouseReport(uint8_t buttons, int8_t dx, int8_t dy) {
+  if (!reportsReady()) {
+    mouseButtons_ = 0;  // 链路不可用：重新枚举后主机会认为没有按键被按住
+    return false;
+  }
+  mouseButtons_ = buttons;
+  return mouse.mouseReport(REPORT_ID_MOUSE, buttons, dx, dy, 0, 0);
 }
 
 void UsbTransport::mouseWheel(int8_t dy) {
-  if (reportsReady()) mouse.mouseReport(REPORT_ID_MOUSE, 0, 0, 0, dy, 0);
+  // 与手势共用同一个鼠标报告：带上当前按钮状态，否则滚轮会把手势按下的中键/左键提前松开。
+  if (reportsReady()) mouse.mouseReport(REPORT_ID_MOUSE, mouseButtons_, 0, 0, dy, 0);
 }
 
 }  // namespace navio

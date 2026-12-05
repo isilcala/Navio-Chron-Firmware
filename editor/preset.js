@@ -158,6 +158,9 @@
     preset.actions.forEach((action, index) => {
       const issue = actionError(action, index < 16);
       if (issue) errors.push(`Action ${index}: ${issue}`);
+      // 手势只在 iPadOS 上有意义：平台切走后必须报错，而不是把隐藏的动作原样写进键盘
+      else if (action.kind === Kind.TouchGesture && normalizePlatform(preset.platform) !== "ipad")
+        errors.push(`Action ${index}: TouchGesture requires the iPad platform`);
     });
     return errors;
   }
