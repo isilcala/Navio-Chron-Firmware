@@ -84,6 +84,7 @@ uint8_t PresetManager::index() const {
 
 bool PresetManager::loadFactory_(uint8_t activeId) {
   count_ = static_cast<uint8_t>(kPresetCount);
+  for (uint8_t i = 0; i < PRESET_MAX_INSTALLED; ++i) opaqueMask_[i] = false;
   for (uint8_t i = 0; i < count_; ++i) {
     if (!makeFactoryPreset(kPresets[i], i + 1, installed_[i])) {
       count_ = 0;
@@ -108,6 +109,7 @@ bool PresetManager::readManifest_(Preferences& prefs, uint8_t slot, Manifest& ou
 }
 
 bool PresetManager::loadInstalled_(Preferences& prefs, const Manifest& manifest) {
+  for (uint8_t i = 0; i < PRESET_MAX_INSTALLED; ++i) opaqueMask_[i] = false;
   for (uint8_t i = 0; i < manifest.count; ++i) {
     uint8_t id = manifest.ids[i];
     char key[5];
@@ -117,16 +119,40 @@ bool PresetManager::loadInstalled_(Preferences& prefs, const Manifest& manifest)
       if (!makeFactoryPreset(kPresets[id - 1], id, installed_[i])) return false;
       continue;
     }
-    if (len != PRESET_RECORD_SIZE) return false;
+    if (len != PRESET_RECORD_SIZE) return false;  // 记录缺失：manifest 不可信，整槽回退
     uint8_t data[PRESET_RECORD_SIZE];
-    if (prefs.getBytes(key, data, len) != len ||
-        decodePresetRecord(data, len, installed_[i]) != PresetRecordResult::Ok) {
-      return false;
-    }
+    if (prefs.getBytes(key, data, len) != len) return false;
+    if (decodePresetRecord(data, len, installed_[i]) == PresetRecordResult::Ok) continue;
+    // 无法解码（更新版本固件写入的未知动作，或记录损坏）：按原字节隔离保留，
+    // 其余预设照常加载，避免单条记录把整个 manifest 拖回出厂（D45）。
+    quarantine_(i, id, data);
+    Serial.printf("[Navio] preset %s unreadable, preserved as-is\n", key);
   }
   count_ = manifest.count;
   activeId_ = manifest.activeId;
+  // 活动预设本身无法使用时改用第一套可读预设；仅内存态，下次提交才落盘。
+  int active = indexOf_(activeId_);
+  if (active >= 0 && opaqueMask_[active]) {
+    for (uint8_t i = 0; i < count_; ++i) {
+      if (!opaqueMask_[i]) {
+        activeId_ = installed_[i].id;
+        break;
+      }
+    }
+  }
   return true;
+}
+
+void PresetManager::quarantine_(uint8_t index, uint8_t id, const uint8_t* data) {
+  InstalledPreset& slot = installed_[index];
+  slot = InstalledPreset{};
+  slot.id = id;
+  uint8_t recordId = 0;
+  // 头部与名称完好时沿用原名，否则退回占位名，满足 GET_PRESETS 的 1..23B UTF-8 约束。
+  if (!decodePresetRecordHeader(data, PRESET_RECORD_SIZE, recordId, slot.name)) strcpy(slot.name, "?");
+  slot.preset.name = slot.name;
+  memcpy(opaque_[index], data, PRESET_RECORD_SIZE);
+  opaqueMask_[index] = true;
 }
 
 void PresetManager::begin() {
@@ -234,9 +260,25 @@ PresetChangeResult PresetManager::commit_(const InstalledPreset* next, uint8_t c
   prefs.end();
   if (result != PresetChangeResult::Ok) return result;
 
+  // 隔离记录随 ID 一起保留：换序后位置会变，按 ID 重新对位；
+  // 被同 ID 新记录覆盖或已删除的隔离项随之消失（GC 只清理不再被引用的记录）。
+  uint8_t nextOpaque[PRESET_MAX_INSTALLED][PRESET_RECORD_SIZE];
+  bool nextMask[PRESET_MAX_INSTALLED] = {};
+  for (uint8_t i = 0; i < count; ++i) {
+    if (newRecord && next[i].id == newRecord->id) continue;
+    for (uint8_t j = 0; j < count_; ++j) {
+      if (next[i].id == installed_[j].id && opaqueMask_[j]) {
+        nextMask[i] = true;
+        memcpy(nextOpaque[i], opaque_[j], PRESET_RECORD_SIZE);
+        break;
+      }
+    }
+  }
   for (uint8_t i = 0; i < count; ++i) {
     installed_[i] = next[i];
     installed_[i].preset.name = installed_[i].name;
+    opaqueMask_[i] = nextMask[i];
+    if (nextMask[i]) memcpy(opaque_[i], nextOpaque[i], PRESET_RECORD_SIZE);
   }
   count_ = count;
   activeId_ = activeId;
@@ -278,7 +320,11 @@ PresetChangeResult PresetManager::write(const uint8_t* record, size_t len) {
 PresetChangeResult PresetManager::read(uint8_t id, uint8_t* out) const {
   int index = indexOf_(id);
   if (index < 0) return PresetChangeResult::NotFound;
-  encodePresetRecord(installed_[index], out);
+  if (opaqueMask_[index]) {
+    memcpy(out, opaque_[index], PRESET_RECORD_SIZE);
+  } else {
+    encodePresetRecord(installed_[index], out);
+  }
   return PresetChangeResult::Ok;
 }
 

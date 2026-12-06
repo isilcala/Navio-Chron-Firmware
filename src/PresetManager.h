@@ -42,6 +42,10 @@ class PresetManager {
   };
 
   InstalledPreset installed_[PRESET_MAX_INSTALLED];
+  // 无法解码的记录（来自更新版本的固件，或已损坏）按原字节隔离保留（D45）：
+  // 不重新编码、不参与动作派发，READ_PRESET 原样返回，直到被同 ID 写入或删除。
+  uint8_t opaque_[PRESET_MAX_INSTALLED][PRESET_RECORD_SIZE] = {};
+  bool opaqueMask_[PRESET_MAX_INSTALLED] = {};
   uint8_t count_ = 0;
   uint8_t activeId_ = 0;
   uint32_t generation_ = 0;
@@ -51,6 +55,7 @@ class PresetManager {
   bool loadFactory_(uint8_t activeId);
   bool readManifest_(Preferences& prefs, uint8_t slot, Manifest& out) const;
   bool loadInstalled_(Preferences& prefs, const Manifest& manifest);
+  void quarantine_(uint8_t index, uint8_t id, const uint8_t* data);
   PresetChangeResult commit_(const InstalledPreset* next, uint8_t count, uint8_t activeId,
                              const InstalledPreset* newRecord = nullptr,
                              bool collectGarbage = false);

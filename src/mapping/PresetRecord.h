@@ -17,6 +17,8 @@ struct InstalledPreset {
 enum class PresetRecordResult : uint8_t { Ok, Invalid, UnsupportedVersion };
 
 PresetRecordResult decodePresetRecord(const uint8_t* data, size_t len, InstalledPreset& out);
+// 只校验记录头与名称（不校验动作，也不要求版本已知）：供无法完整解码的记录取显示名
+bool decodePresetRecordHeader(const uint8_t* data, size_t len, uint8_t& id, char name[PRESET_NAME_MAX]);
 void encodePresetRecord(const InstalledPreset& preset, uint8_t* out);
 bool makeFactoryPreset(const Preset& source, uint8_t id, InstalledPreset& out);
 

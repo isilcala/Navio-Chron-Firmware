@@ -134,6 +134,33 @@ test("move boundaries are rejected", () => {
     assert.deepEqual(result.presets, [sample]);
     assert.deepEqual(calls.map(call => call[0]), [P.CMD.GET_INFO, P.CMD.GET_PRESETS, P.CMD.READ_PRESET]);
   });
+  await asyncTest("readInstalled keeps undecodable records as read-only placeholders", async () => {
+    const record = Preset.encodePresetRecord(sample), unknown = Preset.encodePresetRecord({ ...sample, id: 2, name: "新手势" });
+    unknown[38] = 4;  // 旧编辑器不认识的 kind=4：解码必然失败
+    const session = { request: async (cmd, body = new Uint8Array()) => {
+      if (cmd === P.CMD.GET_INFO) return bytes(JSON.stringify(info));
+      if (cmd === P.CMD.GET_PRESETS) return list([{ id: 1, name: sample.name }, { id: 2, name: "新手势" }]);
+      if (cmd === P.CMD.READ_PRESET) return body[0] === 1 ? record : unknown;
+      throw new Error("unexpected command");
+    } };
+    const result = await new D.DeviceClient(session).readInstalled();
+    assert.deepEqual(result.presets[0], sample);
+    assert.equal(result.presets[1].id, 2);
+    assert.equal(result.presets[1].name, "新手势");
+    assert.equal(result.presets[1]._unreadable, true);
+    assert.equal(result.presets[1].actions.length, Preset.ACTION_COUNT);
+    assert.equal(Preset.presetErrors(result.presets[1]).length, 0, "placeholder is a well-formed empty preset");
+  });
+  await asyncTest("readInstalled still fails when the transport drops mid-read", async () => {
+    const record = Preset.encodePresetRecord(sample);
+    const session = { request: async (cmd, body = new Uint8Array()) => {
+      if (cmd === P.CMD.GET_INFO) return bytes(JSON.stringify(info));
+      if (cmd === P.CMD.GET_PRESETS) return list([{ id: 1, name: sample.name }, { id: 2, name: "第二套" }]);
+      if (cmd === P.CMD.READ_PRESET && body[0] === 1) return record;
+      throw new P.TimeoutError();
+    } };
+    await assert.rejects(() => new D.DeviceClient(session).readInstalled(), P.TimeoutError);
+  });
   await asyncTest("writeVerified writes and rereads exact bytes", async () => {
     const calls = [], encoded = Preset.encodePresetRecord(sample);
     const session = { request: async (cmd, body = new Uint8Array()) => {

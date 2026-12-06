@@ -126,6 +126,23 @@ PresetRecordResult decodePresetRecord(const uint8_t* data, size_t len, Installed
   return PresetRecordResult::Ok;
 }
 
+bool decodePresetRecordHeader(const uint8_t* data, size_t len, uint8_t& id, char name[PRESET_NAME_MAX]) {
+  if (!data || len != PRESET_RECORD_SIZE) return false;
+  if (data[0] != 'N' || data[1] != 'P' || data[3] != 0 ||
+      readLe16(data + 4) != PRESET_RECORD_SIZE || data[6] == 0 ||
+      crc16(data, CRC_OFFSET) != readLe16(data + CRC_OFFSET)) {
+    return false;
+  }
+  uint8_t nameLength = data[7];
+  if (nameLength == 0 || nameLength >= PRESET_NAME_MAX || !validUtf8(data + 14, nameLength)) {
+    return false;
+  }
+  id = data[6];
+  memcpy(name, data + 14, nameLength);
+  name[nameLength] = 0;
+  return true;
+}
+
 void encodePresetRecord(const InstalledPreset& preset, uint8_t* out) {
   memset(out, 0, PRESET_RECORD_SIZE);
   out[0] = 'N';

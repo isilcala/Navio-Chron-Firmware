@@ -253,12 +253,13 @@ def run_smoke(navio):
     assert hello["proto"] == 2 and hello["name"] == "Navio Chron"
     print("PASS HELLO", hello)
     info = json.loads(navio.request(GET_INFO))
-    assert info == {
-        "record": 1,
-        "maxBody": BODY_MAX,
-        "maxPresets": 6,
-        "cmds": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
-    }
+    # 逐字段校验：命令 ID 会追加，features 是可选追加字段（procreate-test 分支的固件会带
+    # assistiveRotate），整字典相等会随固件演进而误报
+    assert info["record"] == 1, info
+    assert info["maxBody"] == BODY_MAX, info
+    assert info["maxPresets"] == 6, info
+    assert set(range(1, 17)) <= set(info["cmds"]), info
+    assert set(info.get("features", [])) <= {"assistiveRotate"}, info
     print("PASS GET_INFO + READ_CHUNK", info)
     return hello, info
 

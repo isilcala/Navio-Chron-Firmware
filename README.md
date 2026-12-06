@@ -138,7 +138,7 @@ pio run -t upload       # 烧录
 python tools/ota_upload.py .pio/build/navio_chron/firmware.bin   # 对运行中设备 OTA 升级
 python tools/make_release.py                                     # 不重新编译，仅从现有产物重新打包
 node tools/build_templates.js                                    # 重新生成模板索引
-pio test -e native_test                                         # 固件宿主 C++ 回归（预设记录与灯光）
+pio test -e native_test                                         # 固件宿主 C++ 回归（预设记录、预设管理与灯光）
 node --test editor/*_test.js tools/probe/*_test.js               # Web 编辑器与刷写规则测试
 ```
 

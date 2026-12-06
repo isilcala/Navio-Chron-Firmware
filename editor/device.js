@@ -68,6 +68,12 @@
     throw new Error("没有可用的设备预设 ID");
   }
 
+  // 记录无法解码（来自更新版本的固件，或已损坏）：保留清单里的身份与名称，内容用空动作占位，
+  // 由界面标成只读。占位内容绝不能写回键盘，否则会覆盖掉设备上仍然完好的原始记录。
+  function unreadablePreset(entry, error) {
+    return { ...Preset.createEmptyPreset(entry.id, entry.name), _unreadable: true, _unreadableReason: error.message };
+  }
+
   function planInstall(source, installed, options = {}) {
     const errors = Preset.presetErrors(source);
     if (errors.length) throw new Error(errors[0]);
@@ -129,12 +135,21 @@
     async list() {
       return parsePresetList(await this.session.request(P.CMD.GET_PRESETS));
     }
+    async readRecord(id) {
+      return this.session.request(P.CMD.READ_PRESET, new Uint8Array([id]));
+    }
     async read(id) {
-      return Preset.decodePresetRecord(await this.session.request(P.CMD.READ_PRESET, new Uint8Array([id])));
+      return Preset.decodePresetRecord(await this.readRecord(id));
     }
     async readInstalled() {
       const info = await this.info(), list = await this.list(), presets = [];
-      for (const entry of list.entries) presets.push(await this.read(entry.id));
+      for (const entry of list.entries) {
+        // 只兜住单条记录的解码失败；传输层错误（超时、连接中止）仍要向上抛出，
+        // 否则断线会被伪装成"有一套预设读不出来"。
+        const record = await this.readRecord(entry.id);
+        try { presets.push(Preset.decodePresetRecord(record)); }
+        catch (error) { presets.push(unreadablePreset(entry, error)); }
+      }
       return { info, activeId: list.activeId, presets };
     }
     async writeVerified(preset) {

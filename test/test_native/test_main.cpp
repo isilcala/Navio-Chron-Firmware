@@ -2,9 +2,13 @@
 #include <unity.h>
 
 #include <array>
+#include <string>
 #include <vector>
 
+#include <Preferences.h>
+
 #include "ByteOrder.h"
+#include "PresetManager.h"
 #include "led/LedController.h"
 #include "mapping/PresetRecord.h"
 #include "proto/Crc.h"
@@ -34,6 +38,50 @@ InstalledPreset validPreset() {
   preset.preset.enc[2][0] = actWheel(3, MOD_CTRL);
   preset.preset.enc[2][1] = actWheel(-3, MOD_CTRL);
   return preset;
+}
+
+std::array<uint8_t, PRESET_RECORD_SIZE> recordOf(const InstalledPreset& preset) {
+  std::array<uint8_t, PRESET_RECORD_SIZE> record = {};
+  encodePresetRecord(preset, record.data());
+  return record;
+}
+
+InstalledPreset presetWith(uint8_t id, const char* name) {
+  InstalledPreset preset = validPreset();
+  preset.id = id;
+  strcpy(preset.name, name);
+  preset.preset.name = preset.name;
+  return preset;
+}
+
+std::vector<uint8_t>& nvs(const char* key) {
+  return Preferences::store()["navio/" + std::string(key)];
+}
+
+// 写入两套动态预设（ID 2/3）并把活动预设切到 ID 3：顺序 [Test, A, B]
+void seedInstalledPresets() {
+  Preferences::store().clear();
+  PresetManager manager;
+  manager.begin();
+  TEST_ASSERT_EQUAL_UINT8(kPresetCount, manager.count());
+  TEST_ASSERT_EQUAL(PresetChangeResult::Ok,
+                    manager.write(recordOf(presetWith(2, "A")).data(), PRESET_RECORD_SIZE));
+  TEST_ASSERT_EQUAL(PresetChangeResult::Ok,
+                    manager.write(recordOf(presetWith(3, "B")).data(), PRESET_RECORD_SIZE));
+  manager.cycle();
+  manager.cycle();
+  TEST_ASSERT_EQUAL_UINT8(3, manager.activeId());
+}
+
+// 模拟更新版本固件写入的记录：动作 kind=9 本固件不认识，CRC 保持正确
+std::array<uint8_t, PRESET_RECORD_SIZE> quarantineRecord(uint8_t id, const char* name) {
+  std::array<uint8_t, PRESET_RECORD_SIZE> unknown = recordOf(presetWith(id, name));
+  unknown[38] = 9;
+  writeLe16(unknown.data() + 148, crc16(unknown.data(), 148));
+  char key[5];
+  snprintf(key, sizeof(key), "p_%02X", id);
+  nvs(key) = std::vector<uint8_t>(unknown.begin(), unknown.end());
+  return unknown;
 }
 
 void tickAt(LedController& leds, uint32_t at) {
@@ -121,6 +169,119 @@ void testPresetRecordRejectsMalformedRecords() {
                     decodePresetRecord(record.data(), record.size(), decoded));
 }
 
+void testPresetRecordHeaderForUnreadableRecords() {
+  std::array<uint8_t, PRESET_RECORD_SIZE> record = recordOf(validPreset());
+  uint8_t id = 0;
+  char name[PRESET_NAME_MAX] = {};
+
+  TEST_ASSERT_TRUE(decodePresetRecordHeader(record.data(), record.size(), id, name));
+  TEST_ASSERT_EQUAL_UINT8(42, id);
+  TEST_ASSERT_EQUAL_STRING("剪映", name);
+
+  std::array<uint8_t, PRESET_RECORD_SIZE> future = record;
+  future[2] = 2;  // 未知版本：动作无法解码，但头部完好时名称仍可用于显示
+  writeLe16(future.data() + 148, crc16(future.data(), 148));
+  TEST_ASSERT_TRUE(decodePresetRecordHeader(future.data(), future.size(), id, name));
+  TEST_ASSERT_EQUAL_STRING("剪映", name);
+
+  std::array<uint8_t, PRESET_RECORD_SIZE> corrupt = record;
+  corrupt[148] ^= 0x01;
+  TEST_ASSERT_FALSE(decodePresetRecordHeader(corrupt.data(), corrupt.size(), id, name));
+
+  std::array<uint8_t, PRESET_RECORD_SIZE> badName = record;
+  badName[14] = 0xFF;
+  writeLe16(badName.data() + 148, crc16(badName.data(), 148));
+  TEST_ASSERT_FALSE(decodePresetRecordHeader(badName.data(), badName.size(), id, name));
+
+  TEST_ASSERT_FALSE(decodePresetRecordHeader(record.data(), record.size() - 1, id, name));
+  TEST_ASSERT_FALSE(decodePresetRecordHeader(nullptr, record.size(), id, name));
+}
+
+void testPresetManagerQuarantinesUnreadableRecord() {
+  seedInstalledPresets();
+  const std::array<uint8_t, PRESET_RECORD_SIZE> unknown = quarantineRecord(3, "B");
+
+  PresetManager manager;
+  manager.begin();
+  TEST_ASSERT_EQUAL_UINT8(3, manager.count());  // 其余预设照常加载，不再回退出厂
+  TEST_ASSERT_EQUAL_UINT8(1, manager.entryAt(0).id);
+  TEST_ASSERT_EQUAL_UINT8(2, manager.entryAt(1).id);
+  TEST_ASSERT_EQUAL_STRING("A", manager.entryAt(1).name);
+  TEST_ASSERT_EQUAL_UINT8(3, manager.entryAt(2).id);
+  TEST_ASSERT_EQUAL_STRING("B", manager.entryAt(2).name);  // 头部完好：沿用原名
+  // 活动预设（ID 3）本身无法使用：内存态改用第一套可读预设
+  TEST_ASSERT_EQUAL_UINT8(1, manager.activeId());
+  TEST_ASSERT_EQUAL_STRING("Test", manager.active().name);
+
+  std::array<uint8_t, PRESET_RECORD_SIZE> readBack = {};
+  TEST_ASSERT_EQUAL(PresetChangeResult::Ok, manager.read(3, readBack.data()));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(unknown.data(), readBack.data(), PRESET_RECORD_SIZE);
+  TEST_ASSERT_EQUAL(PresetChangeResult::Ok, manager.read(2, readBack.data()));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(recordOf(presetWith(2, "A")).data(), readBack.data(),
+                                PRESET_RECORD_SIZE);
+}
+
+void testPresetManagerKeepsQuarantinedRecordAcrossCommits() {
+  seedInstalledPresets();
+  const std::array<uint8_t, PRESET_RECORD_SIZE> unknown = quarantineRecord(3, "B");
+  PresetManager manager;
+  manager.begin();
+
+  manager.cycle();  // 提交后的 manifest 仍引用三套预设，隔离记录不被改写
+  TEST_ASSERT_EQUAL_UINT8(3, manager.count());
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(unknown.data(), nvs("p_03").data(), PRESET_RECORD_SIZE);
+
+  TEST_ASSERT_EQUAL(PresetChangeResult::Ok, manager.move(3, 1));  // 换序：按 ID 跟随
+  TEST_ASSERT_EQUAL_UINT8(3, manager.entryAt(0).id);
+  std::array<uint8_t, PRESET_RECORD_SIZE> readBack = {};
+  TEST_ASSERT_EQUAL(PresetChangeResult::Ok, manager.read(3, readBack.data()));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(unknown.data(), readBack.data(), PRESET_RECORD_SIZE);
+
+  TEST_ASSERT_EQUAL(PresetChangeResult::Ok, manager.remove(3));  // 删除：manifest 不再引用
+  TEST_ASSERT_EQUAL_UINT8(2, manager.count());
+  TEST_ASSERT_EQUAL(PresetChangeResult::NotFound, manager.read(3, readBack.data()));
+  // 记录本身按既有回收规则留在 NVS（上一份安装列表仍引用它），但已不可见
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(unknown.data(), nvs("p_03").data(), PRESET_RECORD_SIZE);
+}
+
+void testPresetManagerWriteOverQuarantinedRecord() {
+  seedInstalledPresets();
+  quarantineRecord(3, "B");
+  PresetManager manager;
+  manager.begin();
+
+  const std::array<uint8_t, PRESET_RECORD_SIZE> fixed = recordOf(presetWith(3, "B2"));
+  TEST_ASSERT_EQUAL(PresetChangeResult::Ok, manager.write(fixed.data(), PRESET_RECORD_SIZE));
+  TEST_ASSERT_EQUAL_STRING("B2", manager.entryAt(2).name);
+  std::array<uint8_t, PRESET_RECORD_SIZE> readBack = {};
+  TEST_ASSERT_EQUAL(PresetChangeResult::Ok, manager.read(3, readBack.data()));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(fixed.data(), readBack.data(), PRESET_RECORD_SIZE);
+}
+
+void testPresetManagerCorruptRecordGetsPlaceholderName() {
+  seedInstalledPresets();
+  nvs("p_02")[148] ^= 0x01;  // CRC 损坏：头部不可信
+
+  PresetManager manager;
+  manager.begin();
+  TEST_ASSERT_EQUAL_UINT8(3, manager.count());
+  TEST_ASSERT_EQUAL_UINT8(2, manager.entryAt(1).id);
+  TEST_ASSERT_EQUAL_STRING("?", manager.entryAt(1).name);
+  std::array<uint8_t, PRESET_RECORD_SIZE> readBack = {};
+  TEST_ASSERT_EQUAL(PresetChangeResult::Ok, manager.read(2, readBack.data()));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(nvs("p_02").data(), readBack.data(), PRESET_RECORD_SIZE);
+}
+
+void testPresetManagerMissingRecordStillFallsBack() {
+  seedInstalledPresets();
+  Preferences::store().erase("navio/p_03");  // 记录缺失：两个 manifest 槽都不可加载
+
+  PresetManager manager;
+  manager.begin();
+  TEST_ASSERT_EQUAL_UINT8(kPresetCount, manager.count());
+  TEST_ASSERT_EQUAL_UINT8(1, manager.activeId());
+}
+
 void testPresetWaitsForTickBeforeShowing() {
   fakeMillis = 100;
   LedController leds;
@@ -198,6 +359,7 @@ void setUp() {
   fakeMillis = 0;
   fakeNeoPixelPixels.clear();
   fakeNeoPixelFrames.clear();
+  Preferences::store().clear();
 }
 
 void tearDown() {}
@@ -206,6 +368,12 @@ int main() {
   UNITY_BEGIN();
   RUN_TEST(testPresetRecordRoundTrip);
   RUN_TEST(testPresetRecordRejectsMalformedRecords);
+  RUN_TEST(testPresetRecordHeaderForUnreadableRecords);
+  RUN_TEST(testPresetManagerQuarantinesUnreadableRecord);
+  RUN_TEST(testPresetManagerKeepsQuarantinedRecordAcrossCommits);
+  RUN_TEST(testPresetManagerWriteOverQuarantinedRecord);
+  RUN_TEST(testPresetManagerCorruptRecordGetsPlaceholderName);
+  RUN_TEST(testPresetManagerMissingRecordStillFallsBack);
   RUN_TEST(testPresetWaitsForTickBeforeShowing);
   RUN_TEST(testChannelFeedbackOwnsFramesAndRestoresPreset);
   RUN_TEST(testIdlePreservesStatusAndShutdownFlushesImmediately);

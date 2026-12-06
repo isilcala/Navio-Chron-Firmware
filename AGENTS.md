@@ -16,7 +16,7 @@ Navio Chron 视频剪辑小键盘的配套固件（ESP32-S3 SuperMini，双板�
 | `ble_test` | 同上 + FORCE_BLE + IGNORE_MATRIX | BLE 强制路径测试（未焊接阶段） |
 | `ble_diag` | 同上 + USB 外设让给 JTAG 串口 | BLE 实时日志诊断（串口监视器） |
 | `debug_boot` / `led_beacon` | 同一 core 3.12 基座 | 启动分步日志 / 板载 RGB 颜色信标 |
-| `native_test` | native + Unity | 直接编译 PresetRecord / LedController 生产代码的宿主 C++ 回归（D43） |
+| `native_test` | native + Unity | 直接编译 PresetRecord / PresetManager / LedController 生产代码的宿主 C++ 回归（D43/D45） |
 
 ## 构建与烧录
 
@@ -60,7 +60,7 @@ src/proto/      独立 Vendor HID（ID6 + 63B）+ ConfigProto v2；回调入队�
 src/ota/        OtaManager：双槽应用写入、SHA-256、激活、回退状态与本地自检确认
 src/led/        WS2812：LedController（统一 Adafruit_NeoPixel 后端）
 src/power/      电池电压估算（GPIO3 实测 1:2.2 分压 + 放电曲线表，充电中读数偏高属接受，见 D25）
-test/test_native/ 宿主 Unity 测试与 Arduino 时钟 / NeoPixel 替身；直接执行生产 C++
+test/test_native/ 宿主 Unity 测试与 Arduino 时钟 / NeoPixel / NVS 替身；直接执行生产 C++
 tools/          add_fs_include.py / ota_upload.py / make_release.py（四件套+manifest）/
                 local_release.py（navio_chron 构建后自动打包并刷新 latest，诊断环境跳过）/
                 build_templates.js（项目模板索引生成，改 presets/ 后必跑）；
@@ -124,6 +124,8 @@ USB/配对/OTA/按住键禁睡，IGNORE_MATRIX 禁用；任意矩阵键唤醒且
 NimBLE 2.5.2 不含该 CCCD 修复，本轮继续锁定 2.5.1。
 0.9.4-dev 将 `MYNEWT_VAL_BLE_STORE_MAX_CCCDS` 从默认 8 提至 20，覆盖 4 个过渡 bond ×
 （Service Changed + 3 HID + BAS），修复三主机订阅容量溢出（D42），Windows/Android 交替及重启回连复测通过。
+0.9.6 起 manifest 引用的记录存在但无法解码时按原字节隔离保留，不再整槽回退出厂；网页把这类
+记录显示为只读占位（D45）。宿主回归已覆盖，真实 NVS 行为仍待真机验证。
 大旋钮 B 相（IO40/R2R）已补焊复验。2026-10-27 完成 core 3.x 单轨与
 Adafruit_TinyUSB 四独立 HID 迁移（D16）：hidapi / WebHID HELLO、GET_INFO、
 现有双模输入与五环境构建均通过。遗留（按优先级）：
