@@ -150,9 +150,9 @@
       // 发送一片并等待响应，超时按 §7.7 重发同一片；丢弃上一片的迟到重复响应
       let attempt = 0;
       for (;;) {
-        await this.transport.send(frame);
-        const deadline = performance.now() + timeoutMs;
         try {
+          await this.transport.send(frame);
+          const deadline = performance.now() + timeoutMs;
           for (;;) {
             const remaining = deadline - performance.now();
             if (remaining <= 0) throw new TimeoutError();
@@ -161,6 +161,10 @@
             if (this.matchesResponse_(response, frame)) return response;
           }
         } catch (error) {
+          // 帧已交给传输层却没有收到匹配应答（超时、发送失败、连接中止或响应不合法）：
+          // 设备可能已执行也可能没有，变更类命令的调用方不能按失败结算。
+          // 设备明确回 ERR 的错误在 parseAckErr 里抛出，不带这个标记。
+          if (error instanceof Error) error.outcomeUnknown = true;
           if (!(error instanceof TimeoutError) || ++attempt > maxRetries) throw error;
         }
       }

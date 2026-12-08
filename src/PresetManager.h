@@ -42,9 +42,12 @@ class PresetManager {
   };
 
   InstalledPreset installed_[PRESET_MAX_INSTALLED];
-  // 无法解码的记录（来自更新版本的固件，或已损坏）按原字节隔离保留（D45）：
+  // 无法解码的记录（来自更新版本的固件，或已损坏）按原字节隔离保留（D45/D47）：
   // 不重新编码、不参与动作派发，READ_PRESET 原样返回，直到被同 ID 写入或删除。
+  // 字节留在隔离时的槽位 opaque_[home]，opaqueHome_[i] 记当前第 i 套预设的字节在哪；
+  // 换序只搬索引，commit_ 不必在栈上复制整块记录。opaqueHome_ 仅在 opaqueMask_ 为真时有效。
   uint8_t opaque_[PRESET_MAX_INSTALLED][PRESET_RECORD_SIZE] = {};
+  uint8_t opaqueHome_[PRESET_MAX_INSTALLED] = {};
   bool opaqueMask_[PRESET_MAX_INSTALLED] = {};
   uint8_t count_ = 0;
   uint8_t activeId_ = 0;

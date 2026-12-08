@@ -1,4 +1,4 @@
-import { renderDevice, escapeHtml } from './device_svg.js?v=20261205-51';
+import { renderDevice, escapeHtml } from './device_svg.js?v=20261208-52';
 
 const P = NavioEditorPreset, L = NavioEditorLibrary, D = NavioEditorDevice, T = NavioEditorTemplates,
   R = NavioWebflashRules, BB = NavioBleBonds, RGB = NavioRgbPreview, TB = NavioTemplateBrowser, IO = NavioEditorImportExport, $ = id => document.getElementById(id);
@@ -6,7 +6,7 @@ const STORAGE_KEY = 'navio-editor-library-v1';
 const INSTALLATION_KEY = 'navio-editor-template-installations-v1';
 const PLATFORM = { win: 'Windows', mac: 'macOS', ipad: 'iPadOS' };
 const PLATFORM_SHORT = { win: 'Win', mac: 'Mac', ipad: 'iPad' };
-const ASSET_VERSION = '20261205-51';
+const ASSET_VERSION = '20261208-52';
 const LOCAL_SERVER = ['localhost', '127.0.0.1'].includes(location.hostname);
 const RELEASE_MANIFEST_URL = LOCAL_SERVER ? '/release/latest/manifest.json' : './manifest.json';
 const FLASHER_URL = LOCAL_SERVER ? '/tools/probe/webunified_probe.html' : './firmware/';
@@ -767,17 +767,23 @@ async function runDeviceAction(action, { readOnly = false } = {}) {
   if ($('bluetoothDialog').open) renderBondManager();
   try { await action(); }
   catch (error) {
-    if (generation === deviceGeneration) {
+    const disconnected = generation !== deviceGeneration;
+    // 写入已确认、只是重读验证没完成：不能报成失败，也不能报成已验证。
+    if (!readOnly && error?.writeApplied) {
+      operationMessage = { text: '键盘已接受写入，但重读验证没有完成；请重新连接后核对。', error: true };
+      $('writeError').textContent = operationMessage.text;
+      $('writeError').hidden = !$('writeDialog').open;
+    } else if (!readOnly && (disconnected || error?.changeOutcomeUnknown)) {
+      // 变更已发出却没有应答（断线、超时或发送失败）：设备可能已经执行也可能没有，
+      // 不能按成功或失败结算。只读操作沿用 deviceDisconnected 已给出的断开提示。
+      operationMessage = { text: '键盘在操作完成前断开或没有响应，结果未知；请重新连接后核对。', error: true };
+      $('writeError').textContent = operationMessage.text;
+      $('writeError').hidden = !$('writeDialog').open;
+    } else if (!disconnected) {
       operationMessage = { text: error.message || String(error), error: true };
       $('writeError').textContent = operationMessage.text;
       $('writeError').hidden = !$('writeDialog').open;
       toast(operationMessage.text, true);
-    } else if (!readOnly) {
-      // 连接在操作完成前断开：设备可能已经执行也可能没有，不能按成功或失败结算。
-      // 只读操作沿用 deviceDisconnected 已给出的断开提示。
-      operationMessage = { text: '键盘在操作完成前断开，结果未知；请重新连接后核对。', error: true };
-      $('writeError').textContent = operationMessage.text;
-      $('writeError').hidden = !$('writeDialog').open;
     }
   } finally {
     // 断开时 resetDeviceConnection 已清掉 deviceBusy；这里只在自己仍是最新一次操作时复位，
@@ -810,6 +816,17 @@ window.addEventListener('focus', () => {
   runDeviceAction(() => refreshDevice(false), { readOnly: true });
 });
 
+const UNREADABLE_OVERWRITE_NOTICE = '目标预设当前无法读取，继续将覆盖它的原始内容。';
+function updateTargetDescription(preset, linked) {
+  return `将用“${preset.name}”更新上次安装的目标“${linked.name}”。不会创建重复预设。${linked._unreadable ? UNREADABLE_OVERWRITE_NOTICE : ''}`;
+}
+function replacementDescription(target) {
+  return `键盘中已有 6 套预设。选择一套进行替换，我的预设不会改变。${target?._unreadable ? UNREADABLE_OVERWRITE_NOTICE : ''}`;
+}
+function selectedReplacement() {
+  return devicePresets.find(item => item.id === Number($('replacementTarget').value)) || null;
+}
+
 function openWriteDialog() {
   if (deviceBusy) return;
   const preset = currentPreset();
@@ -832,12 +849,12 @@ function openWriteDialog() {
   if (currentSource() === 'device') { beginEdit(); return; }
   if (!deviceClient) return;
   const linked = linkedDevice(preset), full = devicePresets.length >= 6 && !linked;
+  $('replacementTarget').replaceChildren(...devicePresets.map(item => new Option(item.name, String(item.id))));
   $('writeDialogTitle').textContent = linked ? '更新键盘中的此预设' : full ? '键盘已满，选择替换目标' : '安装到键盘';
   $('writeDialogDescription').textContent = linked
-    ? `将用“${preset.name}”更新上次安装的目标“${linked.name}”。不会创建重复预设。${linked._unreadable ? '目标预设当前无法读取，继续将覆盖它的原始内容。' : ''}`
-    : full ? '键盘中已有 6 套预设。选择一套进行替换，我的预设不会改变。'
+    ? updateTargetDescription(preset, linked)
+    : full ? replacementDescription(selectedReplacement())
       : `将把“${preset.name}”作为新预设安装到键盘，现有预设不会被覆盖。`;
-  $('replacementTarget').replaceChildren(...devicePresets.map(item => new Option(item.name, String(item.id))));
   $('replacementField').hidden = !full;
   $('installAsNewField').hidden = !linked || devicePresets.length >= 6;
   $('installAsNew').checked = false;
@@ -850,8 +867,13 @@ $('installAsNew').addEventListener('change', event => {
   $('writeDialogTitle').textContent = event.target.checked ? '作为新预设安装' : '更新键盘中的此预设';
   $('writeDialogDescription').textContent = event.target.checked
     ? `将把“${preset.name}”作为新预设安装，键盘中的“${linked.name}”保持不变。`
-    : `将用“${preset.name}”更新上次安装的目标“${linked.name}”。不会创建重复预设。`;
+    : updateTargetDescription(preset, linked);
   $('confirmWrite').textContent = event.target.checked ? '确认安装' : '确认更新';
+});
+$('replacementTarget').addEventListener('change', () => {
+  if ($('replacementField').hidden) return;
+  // 替换目标可能是无法读取的预设：覆盖它会丢掉键盘上保留的原始内容，必须在确认前提示。
+  $('writeDialogDescription').textContent = replacementDescription(selectedReplacement());
 });
 $('confirmWrite').addEventListener('click', () => runDeviceAction(async () => {
   if (!deviceClient) throw new Error('键盘已断开，请重新连接');

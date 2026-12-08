@@ -16,7 +16,7 @@ Navio Chron 视频剪辑小键盘的配套固件（ESP32-S3 SuperMini，双板�
 | `ble_test` | 同上 + FORCE_BLE + IGNORE_MATRIX | BLE 强制路径测试（未焊接阶段） |
 | `ble_diag` | 同上 + USB 外设让给 JTAG 串口 | BLE 实时日志诊断（串口监视器） |
 | `debug_boot` / `led_beacon` | 同一 core 3.12 基座 | 启动分步日志 / 板载 RGB 颜色信标 |
-| `native_test` | native + Unity | 直接编译 PresetRecord / PresetManager / LedController 生产代码的宿主 C++ 回归（D43/D45） |
+| `native_test` | native + Unity | 直接编译 PresetRecord / PresetManager / LedController 生产代码的宿主 C++ 回归（D43/D45/D47） |
 
 ## 构建与烧录
 
@@ -126,6 +126,8 @@ NimBLE 2.5.2 不含该 CCCD 修复，本轮继续锁定 2.5.1。
 （Service Changed + 3 HID + BAS），修复三主机订阅容量溢出（D42），Windows/Android 交替及重启回连复测通过。
 0.9.6 起 manifest 引用的记录存在但无法解码时按原字节隔离保留，不再整槽回退出厂；网页把这类
 记录显示为只读占位（D45）。宿主回归已覆盖，真实 NVS 行为仍待真机验证。
+0.9.7-dev 起长度不符的记录同样隔离（回读只含前 150 字节），侧键切换跳过隔离预设；编辑器对
+变更请求无应答一律提示结果未知（D47）。宿主回归已覆盖，真实 NVS 行为仍待真机验证。
 大旋钮 B 相（IO40/R2R）已补焊复验。2026-10-27 完成 core 3.x 单轨与
 Adafruit_TinyUSB 四独立 HID 迁移（D16）：hidapi / WebHID HELLO、GET_INFO、
 现有双模输入与五环境构建均通过。遗留（按优先级）：

@@ -275,6 +275,30 @@ async function main() {
     ok("READ_CHUNK duplicate + resume after fault");
   }
 
+  // 9. 帧已发出却没有应答的错误标记 outcomeUnknown（变更类命令不得按失败结算）；
+  //    设备明确回 ERR 的错误不带标记，仍是确定的失败
+  {
+    const never = timeoutMs => new Promise((_, reject) => setTimeout(() => reject(new P.TimeoutError()), timeoutMs));
+    const timeout = new P.Session({ send: async () => {}, receive: never }, { timeoutMs: 20, maxRetries: 0 });
+    try { await timeout.request(P.CMD.WRITE_PRESET, body); throw new Error("expected timeout"); }
+    catch (error) { assert(error instanceof P.TimeoutError && error.outcomeUnknown === true, "timeout outcome"); }
+
+    const sendFailure = new P.Session({ send: async () => { throw new Error("send failed"); }, receive: never });
+    try { await sendFailure.request(P.CMD.WRITE_PRESET, body); throw new Error("expected send failure"); }
+    catch (error) { assert(error.message === "send failed" && error.outcomeUnknown === true, "send failure outcome"); }
+
+    try {
+      const f = P.encodeRequest(P.CMD.GET_INFO)[0];
+      f[0] = 0; f[62] = P.crc8(f.subarray(0, 62));
+      P.parseAckErr(await session.exchange(f));
+      throw new Error("expected ERR");
+    } catch (error) {
+      assert(error instanceof P.ProtoError && error.outcomeUnknown === undefined,
+        "device ERR must stay a definite failure");
+    }
+    ok("no-response errors flag outcomeUnknown; device ERR does not");
+  }
+
   console.log(`\nAll ${passed} checks passed.`);
 }
 

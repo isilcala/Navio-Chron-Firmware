@@ -119,11 +119,16 @@ bool PresetManager::loadInstalled_(Preferences& prefs, const Manifest& manifest)
       if (!makeFactoryPreset(kPresets[id - 1], id, installed_[i])) return false;
       continue;
     }
-    if (len != PRESET_RECORD_SIZE) return false;  // 记录缺失：manifest 不可信，整槽回退
-    uint8_t data[PRESET_RECORD_SIZE];
-    if (prefs.getBytes(key, data, len) != len) return false;
-    if (decodePresetRecord(data, len, installed_[i]) == PresetRecordResult::Ok) continue;
-    // 无法解码（更新版本固件写入的未知动作，或记录损坏）：按原字节隔离保留，
+    if (len == 0) return false;  // 记录缺失：manifest 不可信，整槽回退
+    uint8_t data[PRESET_RECORD_SIZE] = {};
+    // 长度不符的记录同样隔离（D47）：只读前 150 字节（不足则补零）用于回读，
+    // NVS 里的原始记录不改写。
+    size_t copied = prefs.getBytes(key, data, sizeof(data));
+    if (len == PRESET_RECORD_SIZE) {
+      if (copied != len) return false;
+      if (decodePresetRecord(data, len, installed_[i]) == PresetRecordResult::Ok) continue;
+    }
+    // 无法解码（更新版本固件写入的未知动作、长度不符，或记录损坏）：按原字节隔离保留，
     // 其余预设照常加载，避免单条记录把整个 manifest 拖回出厂（D45）。
     quarantine_(i, id, data);
     Serial.printf("[Navio] preset %s unreadable, preserved as-is\n", key);
@@ -152,6 +157,7 @@ void PresetManager::quarantine_(uint8_t index, uint8_t id, const uint8_t* data) 
   if (!decodePresetRecordHeader(data, PRESET_RECORD_SIZE, recordId, slot.name)) strcpy(slot.name, "?");
   slot.preset.name = slot.name;
   memcpy(opaque_[index], data, PRESET_RECORD_SIZE);
+  opaqueHome_[index] = index;
   opaqueMask_[index] = true;
 }
 
@@ -262,14 +268,15 @@ PresetChangeResult PresetManager::commit_(const InstalledPreset* next, uint8_t c
 
   // 隔离记录随 ID 一起保留：换序后位置会变，按 ID 重新对位；
   // 被同 ID 新记录覆盖或已删除的隔离项随之消失（GC 只清理不再被引用的记录）。
-  uint8_t nextOpaque[PRESET_MAX_INSTALLED][PRESET_RECORD_SIZE];
+  // 隔离字节留在原槽位不搬动，新位置只记下它所在的旧槽位。
+  uint8_t nextHome[PRESET_MAX_INSTALLED] = {};
   bool nextMask[PRESET_MAX_INSTALLED] = {};
   for (uint8_t i = 0; i < count; ++i) {
     if (newRecord && next[i].id == newRecord->id) continue;
     for (uint8_t j = 0; j < count_; ++j) {
       if (next[i].id == installed_[j].id && opaqueMask_[j]) {
         nextMask[i] = true;
-        memcpy(nextOpaque[i], opaque_[j], PRESET_RECORD_SIZE);
+        nextHome[i] = opaqueHome_[j];
         break;
       }
     }
@@ -278,7 +285,7 @@ PresetChangeResult PresetManager::commit_(const InstalledPreset* next, uint8_t c
     installed_[i] = next[i];
     installed_[i].preset.name = installed_[i].name;
     opaqueMask_[i] = nextMask[i];
-    if (nextMask[i]) memcpy(opaque_[i], nextOpaque[i], PRESET_RECORD_SIZE);
+    opaqueHome_[i] = nextHome[i];
   }
   count_ = count;
   activeId_ = activeId;
@@ -289,10 +296,17 @@ PresetChangeResult PresetManager::commit_(const InstalledPreset* next, uint8_t c
 
 void PresetManager::cycle() {
   if (count_ == 0) return;
-  uint8_t nextActive = installed_[(index() + 1) % count_].id;
-  PresetChangeResult result = commit_(installed_, count_, nextActive);
-  if (result != PresetChangeResult::Ok) {
-    Serial.println("[Navio] active preset NVS write failed");
+  // 隔离记录不参与动作派发：切换时跳过，不能把键盘停在无法使用的预设上（D47）。
+  // 没有其他可读预设时保持当前活动预设，也不写 NVS。
+  uint8_t start = index();
+  for (uint8_t step = 1; step < count_; ++step) {
+    uint8_t candidate = static_cast<uint8_t>((start + step) % count_);
+    if (opaqueMask_[candidate]) continue;
+    PresetChangeResult result = commit_(installed_, count_, installed_[candidate].id);
+    if (result != PresetChangeResult::Ok) {
+      Serial.println("[Navio] active preset NVS write failed");
+    }
+    return;
   }
 }
 
@@ -321,7 +335,7 @@ PresetChangeResult PresetManager::read(uint8_t id, uint8_t* out) const {
   int index = indexOf_(id);
   if (index < 0) return PresetChangeResult::NotFound;
   if (opaqueMask_[index]) {
-    memcpy(out, opaque_[index], PRESET_RECORD_SIZE);
+    memcpy(out, opaque_[opaqueHome_[index]], PRESET_RECORD_SIZE);
   } else {
     encodePresetRecord(installed_[index], out);
   }

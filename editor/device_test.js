@@ -185,6 +185,28 @@ test("move boundaries are rejected", () => {
     await client.remove(7); await client.move(3, 0);
     assert.deepEqual(calls, [[P.CMD.DELETE, 7], [P.CMD.MOVE, 3, 0]]);
   });
+  await asyncTest("change requests flag an unknown outcome when no response arrives", async () => {
+    const lost = () => { const error = new P.TimeoutError(); error.outcomeUnknown = true; return error; };
+    const client = new D.DeviceClient({ request: async () => { throw lost(); } });
+    for (const call of [() => client.writeVerified(sample), () => client.remove(7), () => client.move(3, 0)]) {
+      await assert.rejects(call, error => error instanceof P.TimeoutError && error.changeOutcomeUnknown === true);
+    }
+  });
+  await asyncTest("device rejections are not flagged as unknown outcomes", async () => {
+    const rejected = new P.ProtoError(P.ERR.NVS_FAILURE, 0, P.CMD.WRITE_PRESET, 0);
+    const client = new D.DeviceClient({ request: async () => { throw rejected; } });
+    for (const call of [() => client.writeVerified(sample), () => client.remove(7), () => client.move(3, 0)]) {
+      await assert.rejects(call, error => error === rejected);
+    }
+  });
+  await asyncTest("writeVerified reports the write as applied when only the readback fails", async () => {
+    const client = new D.DeviceClient({ request: async cmd => {
+      if (cmd === P.CMD.WRITE_PRESET) return new Uint8Array();
+      const error = new P.TimeoutError(); error.outcomeUnknown = true; throw error;
+    } });
+    await assert.rejects(() => client.writeVerified(sample),
+      error => error.writeApplied === true && error.changeOutcomeUnknown === undefined);
+  });
   await asyncTest("bond client reads, deletes and clears through appended commands", async () => {
     const calls = [], address = [6, 5, 4, 3, 2, 1];
     const session = { request: async (cmd, body = new Uint8Array()) => {

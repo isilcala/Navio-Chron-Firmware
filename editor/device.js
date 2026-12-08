@@ -152,18 +152,33 @@
       }
       return { info, activeId: list.activeId, presets };
     }
+    // 变更类请求（写入/删除/换序）：帧已发出却没有应答时，设备可能已执行也可能没有，
+    // 标成 changeOutcomeUnknown 让界面按"结果未知"提示，而不是按失败结算。
+    async mutate(cmd, body) {
+      try { return await this.session.request(cmd, body); }
+      catch (error) {
+        if (error?.outcomeUnknown) error.changeOutcomeUnknown = true;
+        throw error;
+      }
+    }
     async writeVerified(preset) {
       const encoded = Preset.encodePresetRecord(preset);
-      await this.session.request(P.CMD.WRITE_PRESET, encoded);
-      const actual = await this.session.request(P.CMD.READ_PRESET, new Uint8Array([preset.id]));
+      await this.mutate(P.CMD.WRITE_PRESET, encoded);  // 收到 ACK 即设备已接受写入
+      let actual;
+      try { actual = await this.session.request(P.CMD.READ_PRESET, new Uint8Array([preset.id])); }
+      catch (error) {
+        // 只有重读验证没完成：写入本身已确认，标成 writeApplied 供界面如实提示。
+        if (error?.outcomeUnknown) error.writeApplied = true;
+        throw error;
+      }
       if (!sameBytes(encoded, actual)) throw new Error("写入后重读不一致，设备内容未通过验证");
       return Preset.decodePresetRecord(actual);
     }
     async remove(id) {
-      await this.session.request(P.CMD.DELETE, new Uint8Array([id]));
+      await this.mutate(P.CMD.DELETE, new Uint8Array([id]));
     }
     async move(id, beforeId) {
-      await this.session.request(P.CMD.MOVE, new Uint8Array([id, beforeId]));
+      await this.mutate(P.CMD.MOVE, new Uint8Array([id, beforeId]));
     }
     async listBonds() {
       const result = Bonds.parseBondList(await this.session.request(P.CMD.GET_BLE_BONDS));
